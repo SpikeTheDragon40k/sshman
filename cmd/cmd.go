@@ -45,7 +45,7 @@ $$    $$/ $$    $$/ $$ |  $$ |$$ | $/  $$ |$$ |  $$ |$$ | $$$ |
 `
 
 func vaultFlag() cli.Flag {
-	return &cli.StringFlag{Name: "vault", Usage: "path to the vault file (default: $SSHMAN_VAULT or <config dir>/sshman/vault.vssh)"}
+	return &cli.StringFlag{Name: "vault", Usage: "path to the vault file (default: $SSHMAN_VAULT, else sshman/vault.vssh in the user config directory)"}
 }
 
 // NewApp builds the CLI application.
@@ -329,7 +329,7 @@ func Commands(env *Env) []*cli.Command {
 		{
 			Name:      "completion",
 			Usage:     "print a shell completion script (bash, zsh or fish)",
-			UsageText: "source <(sshman completion bash)    # or zsh; fish: sshman completion fish | source",
+			UsageText: "sshman completion bash|zsh|fish   (see the README for installing the script)",
 			ArgsUsage: "bash|zsh|fish",
 			BashComplete: func(c *cli.Context) {
 				if c.NArg() == 0 {
