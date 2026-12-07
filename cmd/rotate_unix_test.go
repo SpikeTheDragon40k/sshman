@@ -9,12 +9,12 @@ import (
 	"testing"
 )
 
-// fakeSSH "logs in" only when the key named by IdentityFile (or, without
+// fakeSSHScript "logs in" only when the key named by IdentityFile (or, without
 // one, any key: password login) is listed in $HOME/.ssh/authorized_keys,
 // then runs the remote command locally with sh, as a real server would.
 // Given an empty UserKnownHostsFile, it records $FAKE_HOSTKEY there, as ssh
 // does when the user accepts a new host key.
-const fakeSSH = `#!/bin/sh
+const fakeSSHScript = `#!/bin/sh
 id=""
 kh=""
 while [ $# -gt 0 ]; do
@@ -38,7 +38,7 @@ func setupRotate(t *testing.T) (*harness, string) {
 	t.Helper()
 	h := newHarness(t)
 	h.ssh = filepath.Join(h.dir, "fake-ssh")
-	if err := os.WriteFile(h.ssh, []byte(fakeSSH), 0o700); err != nil {
+	if err := os.WriteFile(h.ssh, []byte(fakeSSHScript), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	home := filepath.Join(h.dir, "home")
