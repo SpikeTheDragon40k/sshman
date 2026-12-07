@@ -88,17 +88,18 @@ func SendPublicKey(e *model.Entry, via *model.Entry, opts Options) error {
 		return err
 	}
 	if via == nil {
-		_, err := runSSH(opts.sshPath(), append(slices.Clone(opts.testArgs), sendKeyArgs(e, keyLine, &opts)...), &opts)
+		_, err := runSSH(opts.sshPath(), append(slices.Clone(opts.testArgs), sendKeyArgs(e, keyLine, &opts)...), &opts, nil)
 		return err
 	}
 	if via.Key == "" {
 		return fmt.Errorf("entry %q has no private key to log in with", via.Name)
 	}
-	s, err := startSession(via)
+	// The vault key of via logs in as e's user on e's host.
+	s, err := startSession(via, e.User)
 	if err != nil {
 		return err
 	}
 	defer s.close()
-	_, err = runSSH(opts.sshPath(), append(slices.Clone(opts.testArgs), sendKeyViaArgs(e, keyLine, s.sock, s.pubFile, &opts)...), &opts)
+	_, err = runSSH(opts.sshPath(), append(slices.Clone(opts.testArgs), sendKeyViaArgs(e, keyLine, s.sock, s.pubFile, &opts)...), &opts, s.setPeer)
 	return err
 }
