@@ -51,8 +51,15 @@ func vaultFlag() cli.Flag {
 // NewApp builds the CLI application.
 func NewApp(env *Env, version string) *cli.App {
 	return &cli.App{
-		Name:                 "sshman",
-		Usage:                "manage SSH keys and connections in an encrypted vault",
+		Name:  "sshman",
+		Usage: "manage SSH keys and connections in an encrypted vault",
+		Description: "sshman keeps SSH connection profiles and their private keys in one password-encrypted vault " +
+			"(AES-256-GCM, Argon2id) and connects with OpenSSH without writing a private key to disk.\n\n" +
+			"The vault is --vault PATH, else $SSHMAN_VAULT, else $XDG_CONFIG_HOME/sshman/vault.vssh " +
+			"(~/.config/sshman/vault.vssh on Linux); never a file in the current directory. " +
+			"An encrypted backup (vault.vssh.bak) and a lock file are kept next to it.\n\n" +
+			"Exit codes: 0 ok, 1 error, 2 invalid usage, 3 wrong password or corrupted vault, 4 not found, " +
+			"5 unsafe vault file or directory, 6 already exists; connect returns ssh's own exit status.",
 		Version:              version,
 		EnableBashCompletion: true,
 		Reader:               env.Stdin,
@@ -313,18 +320,33 @@ func Commands(env *Env) []*cli.Command {
 		},
 		{
 			Name:      "completion",
-			Usage:     "print a shell completion script (bash or zsh)",
-			UsageText: "source <(sshman completion bash)",
-			ArgsUsage: "bash|zsh",
-			Action: func(c *cli.Context) error {
-				switch c.Args().First() {
-				case "bash":
-					fmt.Fprint(env.Stdout, bashCompletion)
-				case "zsh":
-					fmt.Fprint(env.Stdout, "autoload -U +X bashcompinit && bashcompinit\n"+bashCompletion)
-				default:
-					return fmt.Errorf("usage: sshman completion bash|zsh")
+			Usage:     "print a shell completion script (bash, zsh or fish)",
+			UsageText: "source <(sshman completion bash)    # or zsh; fish: sshman completion fish | source",
+			ArgsUsage: "bash|zsh|fish",
+			BashComplete: func(c *cli.Context) {
+				if c.NArg() == 0 {
+					fmt.Fprintln(env.Stdout, "bash\nzsh\nfish")
 				}
+			},
+			Action: func(c *cli.Context) error {
+				script, ok := completionScripts[c.Args().First()]
+				if !ok || c.NArg() != 1 {
+					return &app.UsageError{Err: errors.New("usage: sshman completion bash|zsh|fish")}
+				}
+				fmt.Fprint(env.Stdout, script)
+				return nil
+			},
+		},
+		{
+			Name:      "man",
+			Usage:     "print the manual page (roff), e.g. sshman man > sshman.1",
+			UsageText: "sshman man | man -l -",
+			Action: func(c *cli.Context) error {
+				page, err := c.App.ToManWithSection(1)
+				if err != nil {
+					return err
+				}
+				fmt.Fprint(env.Stdout, page)
 				return nil
 			},
 		},
@@ -365,14 +387,74 @@ func Run(env *Env, args []string, version string) int {
 	return app.ExitCode(err)
 }
 
-// bashCompletion completes commands and flags via urfave/cli's
-// --generate-bash-completion. It never lists entry names, which would
-// require the vault password.
-const bashCompletion = `_sshman_complete() {
-  local cur words
-  cur="${COMP_WORDS[COMP_CWORD]}"
-  words=$("${COMP_WORDS[0]}" "${COMP_WORDS[@]:1:$COMP_CWORD-1}" --generate-bash-completion 2>/dev/null)
+// The completion scripts complete commands and flags via urfave/cli's
+// --generate-bash-completion. They never list entry names, which would
+// require the vault password. After a flag they fall back to file names,
+// since the next word is that flag's value (e.g. --vault PATH).
+var completionScripts = map[string]string{
+	"bash": bashCompletion,
+	"zsh":  zshCompletion,
+	"fish": fishCompletion,
+}
+
+const bashCompletion = `# bash completion for sshman
+_sshman_complete() {
+  local cur="${COMP_WORDS[COMP_CWORD]}" prev="${COMP_WORDS[COMP_CWORD-1]}"
+  if [[ $COMP_CWORD -gt 1 && "$cur" != -* && "$prev" == -* ]]; then
+    COMPREPLY=()
+    return
+  fi
+  local args=("${COMP_WORDS[@]:1:COMP_CWORD-1}")
+  [[ "$cur" == -* ]] && args+=(-)
+  local words
+  words=$("${COMP_WORDS[0]}" "${args[@]}" --generate-bash-completion 2>/dev/null)
   COMPREPLY=($(compgen -W "$words" -- "$cur"))
 }
 complete -o default -F _sshman_complete sshman
+`
+
+const zshCompletion = `#compdef sshman
+# zsh completion for sshman. Install as _sshman in a directory of $fpath,
+# or load it in the current shell with: source <(sshman completion zsh)
+_sshman() {
+  local cur=${words[CURRENT]} prev=${words[CURRENT-1]}
+  if (( CURRENT > 2 )) && [[ $cur != -* && $prev == -* ]]; then
+    _files
+    return
+  fi
+  local -a args opts
+  args=("${(@)words[2,CURRENT-1]}")
+  [[ $cur == -* ]] && args+=(-)
+  opts=("${(@f)$("${words[1]}" "${args[@]}" --generate-bash-completion 2>/dev/null)}")
+  opts=(${opts:#})
+  if (( ${#opts} )); then
+    compadd -a opts
+  else
+    _files
+  fi
+}
+if [[ $funcstack[1] == _sshman ]]; then
+  _sshman "$@"
+else
+  compdef _sshman sshman
+fi
+`
+
+const fishCompletion = `# fish completion for sshman. Install as sshman.fish in a completions
+# directory, or load it in the current shell with: sshman completion fish | source
+function __sshman_complete
+    set -l tokens (commandline -opc)
+    set -l cur (commandline -ct)
+    set -l cmd $tokens[1]
+    set -e tokens[1]
+    if test (count $tokens) -gt 0; and string match -q -- '-*' $tokens[-1]; and not string match -q -- '-*' $cur
+        __fish_complete_path $cur
+        return
+    end
+    if string match -q -- '-*' $cur
+        set -a tokens -
+    end
+    $cmd $tokens --generate-bash-completion 2>/dev/null
+end
+complete -c sshman -f -a '(__sshman_complete)'
 `

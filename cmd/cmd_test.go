@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -476,5 +477,49 @@ func TestListKeyOlderThanAndCompletion(t *testing.T) {
 	}
 	if code := h.run("completion", "bash"); code != 0 || !strings.Contains(h.out.String(), "complete -o default") {
 		t.Fatal("completion")
+	}
+}
+
+// Completion scripts exist for bash, zsh and fish and are valid shell syntax
+// (checked with each shell when it is installed).
+func TestCompletionScripts(t *testing.T) {
+	h := newHarness(t)
+	want := map[string]string{"bash": "complete -o default -F _sshman_complete sshman", "zsh": "#compdef sshman", "fish": "complete -c sshman"}
+	for shell, marker := range want {
+		if code := h.run("completion", shell); code != 0 || !strings.Contains(h.out.String(), marker) {
+			t.Fatalf("completion %s: code %d, %q", shell, code, h.out.String())
+		}
+		path, err := exec.LookPath(shell)
+		if err != nil {
+			continue
+		}
+		flag := "-n"
+		if shell == "fish" {
+			flag = "--no-execute"
+		}
+		cmd := exec.Command(path, flag)
+		cmd.Stdin = strings.NewReader(h.out.String())
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s rejects its completion script: %v\n%s", shell, err, out)
+		}
+	}
+	if code := h.run("completion", "tcsh"); code != app.ExitUsage {
+		t.Fatalf("unknown shell: code %d", code)
+	}
+	if code := h.run("completion"); code != app.ExitUsage {
+		t.Fatalf("missing shell: code %d", code)
+	}
+}
+
+func TestManPage(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run("man"); code != 0 {
+		t.Fatalf("man: code %d, %s", code, h.errb.String())
+	}
+	page := h.out.String()
+	for _, s := range []string{".TH sshman 1", "SSHMAN_VAULT", "connect", "sendkey"} {
+		if !strings.Contains(page, s) {
+			t.Errorf("man page lacks %q", s)
+		}
 	}
 }
