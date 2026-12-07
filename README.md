@@ -26,6 +26,17 @@ cd sshman
 go build -trimpath -o sshman .
 ```
 
+### Arch Linux
+
+A `PKGBUILD` is in [`packaging/arch/`](packaging/arch/PKGBUILD). It builds from the release tag with Arch's Go flags (PIE, full RELRO), runs the tests, and installs the binary, bash completion and docs:
+
+```bash
+cd packaging/arch
+makepkg -si          # build, test and install with pacman
+```
+
+Upgrade later by bumping `pkgver`, then running `updpkgsums && makepkg -si`. `pacman -R sshman` removes it.
+
 Releases are made on demand: Actions → Release → Run workflow, enter a new version (e.g. `v1.2.3`). The workflow tests and builds the selected branch, creates the tag and opens a draft release. Each release ships a `SHA256SUMS` file and a GitHub build-provenance attestation:
 
 ```bash
