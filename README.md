@@ -18,31 +18,69 @@
 
 ## Installation
 
-Requires **Go 1.26+** to build (the pinned toolchain is fetched automatically) and the OpenSSH client (`ssh`) in `PATH` for `connect` and `sendkey`.
+### Arch Linux
+
+Three packages are maintained in [`packaging/arch/`](packaging/arch/). Each installs the binary, bash/zsh/fish completion, the man page and the docs:
+
+| Package | Builds |
+|---|---|
+| `sshman` | the latest release, from source (PIE, Arch's hardening flags; runs the tests) |
+| `sshman-bin` | the latest release's prebuilt, checksummed binary |
+| `sshman-git` | the latest commit of `main` |
+
+Once they are on the AUR, install with an AUR helper (`yay -S sshman`) or by hand:
+
+```bash
+git clone https://aur.archlinux.org/sshman.git && cd sshman && makepkg -si
+```
+
+Until then, build from this repository:
 
 ```bash
 git clone https://github.com/sshman-org/sshman.git
-cd sshman
-go build -trimpath -o sshman .
+cd sshman/packaging/arch/sshman      # or sshman-git
+makepkg -si
 ```
 
-### Arch Linux
+`pacman -R sshman` removes it. Maintainers: see [packaging/arch/README.md](packaging/arch/README.md).
 
-A `PKGBUILD` is in [`packaging/arch/`](packaging/arch/PKGBUILD). It builds from the release tag with Arch's Go flags (PIE, full RELRO), runs the tests, and installs the binary, bash completion and docs:
+### Prebuilt binaries
 
-```bash
-cd packaging/arch
-makepkg -si          # build, test and install with pacman
-```
-
-Upgrade later by bumping `pkgver`, then running `updpkgsums && makepkg -si`. `pacman -R sshman` removes it.
-
-Releases are made on demand: Actions → Release → Run workflow, enter a new version (e.g. `v1.2.3`). The workflow tests and builds the selected branch, creates the tag and opens a draft release. Each release ships a `SHA256SUMS` file and a GitHub build-provenance attestation:
+Every [release](https://github.com/sshman-org/sshman/releases) has static binaries for Linux, macOS, Windows and FreeBSD, a `SHA256SUMS` file and a GitHub build-provenance attestation:
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
 gh attestation verify sshman_v*_linux_amd64 --repo sshman-org/sshman
+install -Dm755 sshman_v*_linux_amd64 ~/.local/bin/sshman
 ```
+
+### From source
+
+Requires **Go 1.26+** (the pinned toolchain is fetched automatically) and the OpenSSH client (`ssh`) in `PATH` for `connect` and `sendkey`.
+
+```bash
+go install github.com/sshman-org/sshman@latest
+# or
+git clone https://github.com/sshman-org/sshman.git && cd sshman
+go build -trimpath -o sshman .
+```
+
+### Shell completion and man page
+
+Packages install these. Otherwise:
+
+```bash
+sshman completion bash > ~/.local/share/bash-completion/completions/sshman
+sshman completion zsh  > "${fpath[1]}/_sshman"        # any directory in $fpath
+sshman completion fish > ~/.config/fish/completions/sshman.fish
+sshman man > ~/.local/share/man/man1/sshman.1
+```
+
+Completion covers commands and flags; it never lists entry names, since that would need the vault password.
+
+### Releases
+
+Releases are made on demand from **this repository (`sshman-org/sshman`)**, never from a fork: Actions → Release → Run workflow, enter a new version (e.g. `v1.2.3`). The workflow tests and builds the selected branch, creates the tag and opens a draft release with binaries, `SHA256SUMS`, provenance attestations and the AUR files for that version. A maintainer reviews and publishes the draft.
 
 ### Platform support
 
@@ -94,7 +132,8 @@ cat id_ed25519 | sshman add --name db2 --user admin --host 10.0.0.6 --key -   # 
 | `passwd` | Change the vault password; re-encrypts with current parameters |
 | `restore` | Replace a damaged vault with its automatic backup |
 | `doctor` | Check vault location, permissions, format and ssh, without the password |
-| `completion bash\|zsh` | Print a shell completion script |
+| `completion bash\|zsh\|fish` | Print a shell completion script |
+| `man` | Print the manual page (roff) |
 
 Every command accepts `--vault PATH`; `sshman --vault PATH <command>` also works.
 
@@ -118,7 +157,7 @@ sshman delete --name web --yes
 * Prompts and messages go to the terminal or stderr; **stdout carries only data**.
 * Passwords are read only from the terminal, never from arguments, environment variables or pipes.
 * `--json` gives machine-readable output with no private key material.
-* Exit codes: `0` ok, `1` error, `2` invalid usage or input, `3` wrong password or corrupted vault, `4` not found, `5` unsafe vault file or directory, `6` already exists. `connect` returns ssh's own exit status.
+* Exit codes: `0` ok, `1` error, `2` invalid usage or input (including an unknown command), `3` wrong password or corrupted vault, `4` not found, `5` unsafe vault file or directory, `6` already exists. `connect` returns ssh's own exit status.
 
 ---
 
