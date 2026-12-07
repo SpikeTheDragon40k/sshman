@@ -104,22 +104,24 @@ func (a *App) notef(format string, args ...any) {
 // holds a path, never a secret.
 const EnvVault = "SSHMAN_VAULT"
 
-// LegacyVaultFile is the CWD-relative default used before v2.
+// LegacyVaultFile is the CWD-relative default used before v2. It is never
+// opened implicitly: the vault location must not depend on the directory
+// sshman happens to run in.
 const LegacyVaultFile = "vault.vssh"
 
 // DefaultVaultPath is <user config dir>/sshman/vault.vssh, e.g.
-// ~/.config/sshman/vault.vssh on Linux (S-10).
+// ~/.config/sshman/vault.vssh on Linux (or $XDG_CONFIG_HOME/sshman/vault.vssh).
 func DefaultVaultPath() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
-		return "", fmt.Errorf("cannot determine the user configuration directory (%v); pass --vault", err)
+		return "", fmt.Errorf("cannot determine the user configuration directory (%v); pass --vault or set %s", err, EnvVault)
 	}
 	return filepath.Join(dir, "sshman", "vault.vssh"), nil
 }
 
 // ResolveVaultPath picks the vault: --vault, then $SSHMAN_VAULT, then the
-// per-user default. For compatibility, a ./vault.vssh from an older version
-// is still used (with a warning) when no default vault exists yet.
+// per-user default. The working directory is never consulted; a ./vault.vssh
+// left by an older version only produces a note on how to move it.
 func ResolveVaultPath(flag string, getenv func(string) string, stderr io.Writer) (string, error) {
 	if flag != "" {
 		return flag, nil
@@ -131,14 +133,14 @@ func ResolveVaultPath(flag string, getenv func(string) string, stderr io.Writer)
 	if err != nil {
 		return "", err
 	}
-	if _, err := os.Lstat(def); err == nil {
-		return def, nil
-	}
-	if fi, err := os.Lstat(LegacyVaultFile); err == nil && fi.Mode().IsRegular() {
-		abs, _ := filepath.Abs(LegacyVaultFile)
-		fmt.Fprintf(stderr, "warning: using %s from the current directory (pre-v2 default).\n"+
-			"         Move it to %s or pass --vault to silence this warning.\n", abs, def)
-		return abs, nil
+	if _, err := os.Lstat(def); err != nil {
+		if fi, err := os.Lstat(LegacyVaultFile); err == nil && fi.Mode().IsRegular() {
+			abs, _ := filepath.Abs(LegacyVaultFile)
+			fmt.Fprintf(stderr, "note: ignoring %s in the current directory (older sshman versions kept the vault there).\n"+
+				"      To keep using it, move it:  mkdir -p \"%s\" && mv \"%s\" \"%s\"\n"+
+				"      or select it with --vault or %s.\n",
+				abs, filepath.Dir(def), abs, def, EnvVault)
+		}
 	}
 	return def, nil
 }

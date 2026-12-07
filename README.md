@@ -124,11 +124,13 @@ sshman delete --name web --yes
 
 ## Vault file
 
-**Location.** The vault lives at `--vault`, else `$SSHMAN_VAULT`, else the per-user config directory:
+**Location.** The vault lives at `--vault`, else `$SSHMAN_VAULT`, else the per-user config directory. It never depends on the directory you run sshman from:
 
-* Linux: `~/.config/sshman/vault.vssh`
+* Linux: `$XDG_CONFIG_HOME/sshman/vault.vssh`, i.e. `~/.config/sshman/vault.vssh` by default
 * macOS: `~/Library/Application Support/sshman/vault.vssh`
 * Windows: `%AppData%\sshman\vault.vssh`
+
+To keep the vault somewhere else permanently, set the variable in your shell profile, e.g. `export SSHMAN_VAULT="$HOME/secure/sshman.vssh"` in `~/.bashrc`.
 
 **Files kept next to the vault:** `vault.vssh.lock` (an advisory lock) and `vault.vssh.bak` (the previous version, encrypted).
 
@@ -173,7 +175,7 @@ See [SECURITY.md](SECURITY.md) and the remediation reports in [`docs/remediation
 
 ## Upgrading from earlier versions
 
-* **Vault location:** the default moved from `./vault.vssh` to the config directory. An existing `./vault.vssh` is still used, with a warning, when no vault exists in the new location. Move it there or pass `--vault`.
+* **Vault location:** the default moved from `./vault.vssh` to the config directory. A `./vault.vssh` in the current directory is no longer used: sshman prints the `mv` command that moves it to the new location. Alternatively, select it with `--vault` or `$SSHMAN_VAULT`.
 * **Passwords:** new and changed passwords need at least 12 characters, and whitespace is kept as typed. Existing vaults keep opening, including ones created with leading or trailing spaces (old versions trimmed them). Run `sshman passwd` to set a stronger password and upgrade the vault format.
 * **`--key`** no longer accepts raw key text; use a file or `-`.
 * **`connect`** no longer auto-accepts unknown host keys (use `--accept-new-host-key`) and no longer forwards the agent.

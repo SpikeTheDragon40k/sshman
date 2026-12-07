@@ -380,8 +380,8 @@ func TestLegacyTrimmedPasswordVault(t *testing.T) {
 	}
 }
 
-// S-10: the CWD vault of older versions is still found, with a warning; a
-// new default lives in the user config directory.
+// S-10: the vault lives in the user config directory; a ./vault.vssh from an
+// older version is never used implicitly, only pointed out.
 func TestVaultPathResolution(t *testing.T) {
 	cfg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfg)
@@ -399,8 +399,19 @@ func TestVaultPathResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, _ = app.ResolveVaultPath("", get, &errb)
-	if filepath.Base(p) != "vault.vssh" || !strings.HasPrefix(p, cwd) && !strings.Contains(p, filepath.Base(cwd)) || !strings.Contains(errb.String(), "warning") {
+	if !strings.HasPrefix(p, cfg) || !strings.Contains(errb.String(), "mv ") {
 		t.Fatalf("legacy = %q %q", p, errb.String())
+	}
+	// Once the default vault exists, a stray ./vault.vssh is not mentioned.
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	errb.Reset()
+	if p2, _ := app.ResolveVaultPath("", get, &errb); p2 != p || errb.Len() != 0 {
+		t.Fatalf("with default = %q %q", p2, errb.String())
 	}
 	p, _ = app.ResolveVaultPath("/explicit", func(string) string { return "/env" }, &errb)
 	if p != "/explicit" {
