@@ -58,6 +58,8 @@ type harness struct {
 	stdin  string
 	out    bytes.Buffer
 	errb   bytes.Buffer
+	// configure, if set, adjusts the app after the defaults (tests).
+	configure func(*app.App)
 }
 
 func newHarness(t *testing.T) *harness {
@@ -78,7 +80,12 @@ func (h *harness) run(args ...string) int {
 			}
 			return ""
 		},
-		Configure: func(a *app.App) { a.Clipboard = func(string) error { return nil } },
+		Configure: func(a *app.App) {
+			a.Clipboard = func(string) error { return nil }
+			if h.configure != nil {
+				h.configure(a)
+			}
+		},
 	}
 	return Run(env, append([]string{"sshman"}, args...), "test")
 }

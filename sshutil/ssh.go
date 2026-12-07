@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"github.com/sshman-org/sshman/model"
 	"golang.org/x/crypto/ssh"
@@ -28,6 +29,13 @@ type Options struct {
 	// (StrictHostKeyChecking=accept-new). Changed keys are still refused.
 	// Off by default so the user's own policy applies (S-05).
 	AcceptNewHostKey bool
+	// LocalForwards are passed to ssh as -L, always with an explicit bind
+	// address, together with ExitOnForwardFailure=yes. Callers validate
+	// them with ParseForwards (bind policy included).
+	LocalForwards []Forward
+	// TunnelOnly runs ssh -N: forwards only, no shell or remote command.
+	// Ending it with Ctrl-C counts as success.
+	TunnelOnly bool
 	// SSHPath overrides the ssh executable (tests). Default: "ssh" from PATH.
 	SSHPath string
 	// testArgs are prepended to the ssh arguments (tests only, e.g. -F).
@@ -69,6 +77,10 @@ func (o *Options) streams() (io.Reader, io.Writer, io.Writer) {
 //   - ForwardAgent=no: the vault key is never forwarded to the remote host,
 //     whatever ~/.ssh/config says.
 //   - StrictHostKeyChecking is not overridden unless explicitly requested.
+//   - Forwards: each -L carries an explicit bind address (127.0.0.1 unless
+//     the caller allowed another), GatewayPorts=no keeps ssh_config from
+//     widening any listener, and ExitOnForwardFailure=yes makes ssh exit
+//     instead of running without a forward it could not set up.
 //   - "--" ends option parsing before the destination.
 func connectArgs(e *model.Entry, sock, pubFile string, opts *Options) []string {
 	args := []string{
@@ -82,12 +94,24 @@ func connectArgs(e *model.Entry, sock, pubFile string, opts *Options) []string {
 	if opts.AcceptNewHostKey {
 		args = append(args, "-o", "StrictHostKeyChecking=accept-new")
 	}
+	if len(opts.LocalForwards) > 0 {
+		args = append(args, "-o", "ExitOnForwardFailure=yes", "-o", "GatewayPorts=no")
+		for _, f := range opts.LocalForwards {
+			args = append(args, "-L", f.SSHArg())
+		}
+	}
+	if opts.TunnelOnly {
+		args = append(args, "-N")
+	}
 	// Port 22 and 0 are left to ssh_config, as before, so Host aliases keep
 	// their configured Port.
 	if e.Port > 0 && e.Port != 22 {
 		args = append(args, "-p", strconv.Itoa(e.Port))
 	}
 	args = append(args, "--", e.Addr())
+	if opts.TunnelOnly {
+		return args
+	}
 	return append(args, opts.RemoteCommand...)
 }
 
@@ -167,18 +191,33 @@ func Connect(e *model.Entry, opts Options) error {
 	if e.Key == "" {
 		return fmt.Errorf("entry %q has no private key", e.Name)
 	}
+	if opts.TunnelOnly && len(opts.LocalForwards) == 0 {
+		return errors.New("tunnel mode needs at least one forward")
+	}
+	if opts.TunnelOnly && len(opts.RemoteCommand) > 0 {
+		return errors.New("tunnel mode runs no remote command")
+	}
+	// Fail on a busy local port before the key is loaded.
+	if err := CheckLocalPorts(opts.LocalForwards); err != nil {
+		return err
+	}
 	s, err := startSession(e)
 	if err != nil {
 		return err
 	}
 	defer s.close()
-	return runSSH(opts.sshPath(), append(slices.Clone(opts.testArgs), connectArgs(e, s.sock, s.pubFile, &opts)...), &opts)
+	interrupted, err := runSSH(opts.sshPath(), append(slices.Clone(opts.testArgs), connectArgs(e, s.sock, s.pubFile, &opts)...), &opts)
+	if err != nil && opts.TunnelOnly && interrupted && ExitCode(err) >= 0 {
+		return nil // Ctrl-C is how a tunnel is closed
+	}
+	return err
 }
 
 // runSSH runs ssh in the foreground. SIGINT is left to ssh (it shares the
 // terminal's process group); SIGTERM and SIGHUP are forwarded so that the
-// deferred cleanup of the session directory still runs.
-func runSSH(path string, args []string, opts *Options) error {
+// deferred cleanup of the session directory still runs. interrupted reports
+// whether SIGINT arrived while ssh ran.
+func runSSH(path string, args []string, opts *Options) (interrupted bool, err error) {
 	in, out, errw := opts.streams()
 	cmd := exec.Command(path, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, errw
@@ -187,16 +226,19 @@ func runSSH(path string, args []string, opts *Options) error {
 	defer signal.Stop(sigc)
 	if err := cmd.Start(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
-			return fmt.Errorf("OpenSSH client %q not found in PATH", path)
+			return false, fmt.Errorf("OpenSSH client %q not found in PATH", path)
 		}
-		return err
+		return false, err
 	}
 	done := make(chan struct{})
+	var intr atomic.Bool
 	go func() {
 		for {
 			select {
 			case sig := <-sigc:
-				if sig != os.Interrupt {
+				if sig == os.Interrupt {
+					intr.Store(true)
+				} else {
 					_ = cmd.Process.Signal(sig)
 				}
 			case <-done:
@@ -204,9 +246,9 @@ func runSSH(path string, args []string, opts *Options) error {
 			}
 		}
 	}()
-	err := cmd.Wait()
+	err = cmd.Wait()
 	close(done)
-	return err
+	return intr.Load(), err
 }
 
 // ExitCode returns the exit status of a failed ssh run, or -1.

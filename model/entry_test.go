@@ -1,6 +1,9 @@
 package model
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestEntryAddr(t *testing.T) {
 	e := Entry{User: "ubuntu", Host: "1.2.3.4"}
@@ -129,5 +132,28 @@ func TestMatchesTags(t *testing.T) {
 	e := Entry{Name: "a", Tags: []string{"Prod", "web"}}
 	if !e.Matches("prod") || !e.HasTag("WEB") || e.HasTag("db") {
 		t.Fatal("tag matching")
+	}
+}
+
+// Entries without forwards serialize exactly as before the field existed,
+// and JSON without the field decodes to no forwards.
+func TestForwardsJSONCompatibility(t *testing.T) {
+	e := Entry{Name: "n", User: "u", Host: "h", Port: 22, Key: "k"}
+	b, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != `{"name":"n","user":"u","host":"h","port":22,"key":"k"}` {
+		t.Fatalf("entry without forwards changed shape: %s", b)
+	}
+	var old Entry
+	if err := json.Unmarshal([]byte(`{"name":"n","user":"u","host":"h","port":22,"key":"k","tags":["x"]}`), &old); err != nil || old.Forwards != nil {
+		t.Fatalf("old JSON: %v %+v", err, old)
+	}
+	e.Forwards = []string{"3000:localhost:3000"}
+	b, _ = json.Marshal(e)
+	var back Entry
+	if err := json.Unmarshal(b, &back); err != nil || len(back.Forwards) != 1 || back.Forwards[0] != "3000:localhost:3000" {
+		t.Fatalf("round trip: %v %s %+v", err, b, back)
 	}
 }

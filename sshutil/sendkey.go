@@ -88,7 +88,8 @@ func SendPublicKey(e *model.Entry, via *model.Entry, opts Options) error {
 		return err
 	}
 	if via == nil {
-		return runSSH(opts.sshPath(), append(slices.Clone(opts.testArgs), sendKeyArgs(e, keyLine, &opts)...), &opts)
+		_, err := runSSH(opts.sshPath(), append(slices.Clone(opts.testArgs), sendKeyArgs(e, keyLine, &opts)...), &opts)
+		return err
 	}
 	if via.Key == "" {
 		return fmt.Errorf("entry %q has no private key to log in with", via.Name)
@@ -98,5 +99,6 @@ func SendPublicKey(e *model.Entry, via *model.Entry, opts Options) error {
 		return err
 	}
 	defer s.close()
-	return runSSH(opts.sshPath(), append(slices.Clone(opts.testArgs), sendKeyViaArgs(e, keyLine, s.sock, s.pubFile, &opts)...), &opts)
+	_, err = runSSH(opts.sshPath(), append(slices.Clone(opts.testArgs), sendKeyViaArgs(e, keyLine, s.sock, s.pubFile, &opts)...), &opts)
+	return err
 }

@@ -62,12 +62,16 @@ func NewApp(env *Env, version string) *cli.App {
 			"5 unsafe vault file or directory, 6 already exists; connect returns ssh's own exit status.",
 		Version:              version,
 		EnableBashCompletion: true,
-		Reader:               env.Stdin,
-		Writer:               env.Stdout,
-		ErrWriter:            env.Stderr,
-		Flags:                []cli.Flag{vaultFlag()},
-		Commands:             Commands(env),
-		ExitErrHandler:       func(*cli.Context, error) {}, // main reports errors
+		// Repeatable flags are never split on commas: a forward never
+		// contains one, so a typo fails parsing instead of becoming two
+		// forwards. --tag still accepts "a,b" (normalizeTags splits it).
+		DisableSliceFlagSeparator: true,
+		Reader:                    env.Stdin,
+		Writer:                    env.Stdout,
+		ErrWriter:                 env.Stderr,
+		Flags:                     []cli.Flag{vaultFlag()},
+		Commands:                  Commands(env),
+		ExitErrHandler:            func(*cli.Context, error) {}, // main reports errors
 		// Without an Action, urfave/cli treats an unknown command as a help
 		// topic and exits 0; scripts need a usage error instead.
 		Action: func(c *cli.Context) error {
@@ -133,14 +137,25 @@ func entryFlags(withPortDefault bool) []cli.Flag {
 		&cli.StringSliceFlag{Name: "tag", Usage: "tag (repeatable or comma-separated)"},
 		&cli.StringFlag{Name: "notes", Usage: "free-text notes (stored encrypted; do not put secrets here)"},
 		&cli.BoolFlag{Name: "favorite", Usage: "mark as favorite"},
+		forwardFlag("forward", "", "save a local forward applied on every connect: PORT:HOST:HOSTPORT (repeatable; loopback only)"),
 		vaultFlag(),
 	}
+}
+
+// forwardFlag is a repeatable forward option (see DisableSliceFlagSeparator).
+func forwardFlag(name, alias, usage string) cli.Flag {
+	f := &cli.StringSliceFlag{Name: name, Usage: usage, KeepSpace: true}
+	if alias != "" {
+		f.Aliases = []string{alias}
+	}
+	return f
 }
 
 func entryInput(c *cli.Context) app.EntryInput {
 	return app.EntryInput{
 		Name: c.String("name"), User: c.String("user"), Host: c.String("host"), Port: c.Int("port"),
 		Tags: c.StringSlice("tag"), Notes: c.String("notes"), Favorite: c.Bool("favorite"),
+		Forwards: c.StringSlice("forward"),
 	}
 }
 
@@ -247,6 +262,8 @@ func Commands(env *Env) []*cli.Command {
 				&cli.StringSliceFlag{Name: "tag", Usage: "replace tags (repeatable or comma-separated; empty string clears)"},
 				&cli.StringFlag{Name: "notes"},
 				&cli.BoolFlag{Name: "favorite", Usage: "set or clear (--favorite=false) the favorite mark"},
+				forwardFlag("forward", "", "replace the saved local forwards: PORT:HOST:HOSTPORT (repeatable; loopback only)"),
+				&cli.BoolFlag{Name: "clear-forwards", Usage: "remove all saved forwards"},
 				vaultFlag(),
 			},
 			Action: action(env, func(c *cli.Context, a *app.App) error {
@@ -271,6 +288,15 @@ func Commands(env *Env) []*cli.Command {
 					v := c.Bool("favorite")
 					in.Favorite = &v
 				}
+				if c.IsSet("forward") && c.Bool("clear-forwards") {
+					return &app.UsageError{Err: errors.New("use either --forward or --clear-forwards")}
+				}
+				if c.IsSet("forward") {
+					v := c.StringSlice("forward")
+					in.Forwards = &v
+				} else if c.Bool("clear-forwards") {
+					in.Forwards = &[]string{}
+				}
 				return a.Update(c.String("name"), in)
 			}),
 		},
@@ -293,14 +319,28 @@ func Commands(env *Env) []*cli.Command {
 		{
 			Name:      "connect",
 			Usage:     "open an SSH session using the entry's vault key",
-			UsageText: "sshman connect --name NAME [--accept-new-host-key] [-- REMOTE COMMAND...]",
+			UsageText: "sshman connect --name NAME [--accept-new-host-key] [-L [BIND:]PORT:HOST:HOSTPORT]... [--tunnel] [-- REMOTE COMMAND...]",
+			Description: "Local port forwards (-L, plus the entry's saved forwards) listen on 127.0.0.1 unless a\n" +
+				"bind address is given; non-loopback addresses need --allow-remote-bind. A busy local port\n" +
+				"is reported before connecting. --tunnel keeps only the forwards open (like ssh -N).",
 			Flags: []cli.Flag{
 				nameFlag(),
 				&cli.BoolFlag{Name: "accept-new-host-key", Usage: "trust and record an unknown host key without asking (changed keys are still refused)"},
+				forwardFlag("local-forward", "L", "forward a local port for this connection: [BIND:]PORT:HOST:HOSTPORT (repeatable)"),
+				&cli.BoolFlag{Name: "no-forward", Usage: "do not apply the entry's saved forwards"},
+				&cli.BoolFlag{Name: "tunnel", Aliases: []string{"N"}, Usage: "open the forwards only, without a shell (like ssh -N); Ctrl-C closes them"},
+				&cli.BoolFlag{Name: "allow-remote-bind", Usage: "allow -L to listen on a non-loopback address, reachable from other machines"},
 				vaultFlag(),
 			},
 			Action: action(env, func(c *cli.Context, a *app.App) error {
-				return a.Connect(c.String("name"), c.Bool("accept-new-host-key"), c.Args().Slice())
+				return a.Connect(c.String("name"), app.ConnectInput{
+					AcceptNewHostKey: c.Bool("accept-new-host-key"),
+					RemoteCommand:    c.Args().Slice(),
+					Forwards:         c.StringSlice("local-forward"),
+					NoSavedForwards:  c.Bool("no-forward"),
+					AllowRemoteBind:  c.Bool("allow-remote-bind"),
+					Tunnel:           c.Bool("tunnel"),
+				})
 			}),
 		},
 		{
