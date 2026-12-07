@@ -201,6 +201,26 @@ func TestEntryPublicKeyMismatch(t *testing.T) {
 	}
 }
 
+// userauthData builds what an SSH client signs for public key login.
+func userauthData(user, method, alg string, pub ssh.PublicKey, hostKey []byte) []byte {
+	sid := make([]byte, 32)
+	_, _ = rand.Read(sid)
+	str := func(b []byte) []byte { return append(ssh.Marshal(struct{ N uint32 }{uint32(len(b))}), b...) }
+	var d []byte
+	d = append(d, str(sid)...)
+	d = append(d, 50)
+	d = append(d, str([]byte(user))...)
+	d = append(d, str([]byte("ssh-connection"))...)
+	d = append(d, str([]byte(method))...)
+	d = append(d, 1)
+	d = append(d, str([]byte(alg))...)
+	d = append(d, str(pub.Marshal())...)
+	if hostKey != nil {
+		d = append(d, str(hostKey)...)
+	}
+	return d
+}
+
 // S-07: a client of the session socket can list and sign with the one key,
 // and nothing else.
 func TestReadOnlyAgent(t *testing.T) {
@@ -209,7 +229,7 @@ func TestReadOnlyAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ag, err := newReadOnlyAgent(raw, "c")
+	ag, err := newReadOnlyAgent(raw, "c", "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,11 +242,12 @@ func TestReadOnlyAgent(t *testing.T) {
 	if err != nil || len(keys) != 1 || string(keys[0].Marshal()) != string(pub.Marshal()) {
 		t.Fatalf("List: %v %v", keys, err)
 	}
-	sig, err := client.Sign(pub, []byte("data"))
+	login := userauthData("alice", "publickey", pub.Type(), pub, nil)
+	sig, err := client.Sign(pub, login)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pub.Verify([]byte("data"), sig); err != nil {
+	if err := pub.Verify(login, sig); err != nil {
 		t.Fatal(err)
 	}
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
@@ -247,6 +268,104 @@ func TestReadOnlyAgent(t *testing.T) {
 	}
 	if keys, _ := client.List(); len(keys) != 1 {
 		t.Fatal("key set changed")
+	}
+}
+
+// H-2: the agent signs SSH public key logins for its user and key only.
+func TestAgentSignsOnlyLogins(t *testing.T) {
+	plain, pub := genEd25519(t, "")
+	raw, _, _ := ParseStoredKey(string(plain))
+	ag, err := newReadOnlyAgent(raw, "c", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, otherPub := genEd25519(t, "")
+	_, hk, _ := ed25519.GenerateKey(rand.Reader)
+	hostKey, _ := ssh.NewPublicKey(hk.Public())
+	valid := userauthData("alice", "publickey", pub.Type(), pub, nil)
+
+	refused := map[string][]byte{
+		"arbitrary data":    []byte("data"),
+		"empty":             nil,
+		"SSHSIG (git sign)": append([]byte("SSHSIG"), valid...),
+		"other user":        userauthData("root", "publickey", pub.Type(), pub, nil),
+		"other key blob":    userauthData("alice", "publickey", otherPub.Type(), otherPub, nil),
+		"other method":      userauthData("alice", "hostbased", pub.Type(), pub, nil),
+		"wrong algorithm":   userauthData("alice", "publickey", "ssh-rsa", pub, nil),
+		"trailing bytes":    append(slices.Clone(valid), 0),
+		"truncated":         valid[:len(valid)-1],
+		"hostbound no key":  userauthData("alice", "publickey-hostbound-v00@openssh.com", pub.Type(), pub, nil),
+		"hostbound bad key": userauthData("alice", "publickey-hostbound-v00@openssh.com", pub.Type(), pub, []byte("junk")),
+	}
+	for name, data := range refused {
+		if _, err := ag.Sign(pub, data); err == nil {
+			t.Errorf("%s: signed", name)
+		}
+	}
+	if _, err := ag.Sign(otherPub, valid); err == nil {
+		t.Error("signed with a key it does not hold")
+	}
+	hb := userauthData("alice", "publickey-hostbound-v00@openssh.com", pub.Type(), pub, hostKey.Marshal())
+	for _, data := range [][]byte{valid, hb} {
+		sig, err := ag.Sign(pub, data)
+		if err != nil || pub.Verify(data, sig) != nil {
+			t.Fatalf("valid login refused: %v", err)
+		}
+	}
+}
+
+// H-2 with RSA: rsa-sha2-* algorithm names are accepted for an ssh-rsa key
+// and the requested hash is used.
+func TestAgentRSASignatureFlags(t *testing.T) {
+	k, err := rsa.GenerateKey(rand.Reader, 3072)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag, err := newReadOnlyAgent(k, "c", "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := ag.pub
+	for _, c := range []struct {
+		alg   string
+		flags agent.SignatureFlags
+	}{{ssh.KeyAlgoRSASHA512, agent.SignatureFlagRsaSha512}, {ssh.KeyAlgoRSASHA256, agent.SignatureFlagRsaSha256}} {
+		data := userauthData("bob", "publickey", c.alg, pub, nil)
+		sig, err := ag.SignWithFlags(pub, data, c.flags)
+		if err != nil || sig.Format != c.alg || pub.Verify(data, sig) != nil {
+			t.Fatalf("%s: %v %v", c.alg, err, sig)
+		}
+	}
+	ag.wipe()
+	if k.D.Sign() != 0 || k.Primes[0].Sign() != 0 {
+		t.Fatal("RSA key not wiped")
+	}
+}
+
+// H-1: wipe zeroes the key and the agent refuses to sign afterwards.
+func TestAgentWipe(t *testing.T) {
+	plain, pub := genEd25519(t, "")
+	raw, _, _ := ParseStoredKey(string(plain))
+	ag, err := newReadOnlyAgent(raw, "c", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag.wipe()
+	var priv []byte
+	switch k := raw.(type) {
+	case *ed25519.PrivateKey:
+		priv = *k
+	case ed25519.PrivateKey:
+		priv = k
+	}
+	if len(priv) == 0 || slices.ContainsFunc(priv, func(b byte) bool { return b != 0 }) {
+		t.Fatalf("key not zeroed (%T)", raw)
+	}
+	if _, err := ag.Sign(pub, userauthData("alice", "publickey", pub.Type(), pub, nil)); err == nil {
+		t.Fatal("signed after wipe")
+	}
+	if keys, _ := ag.List(); len(keys) != 0 {
+		t.Fatal("listed a key after wipe")
 	}
 }
 

@@ -227,10 +227,11 @@ func TestConnectInprocServer(t *testing.T) {
 func TestSessionAgentEndpoint(t *testing.T) {
 	defer watchdog(t, 30*time.Second)()
 	priv, pub := genEd25519(t, "")
-	s, err := startSession(&model.Entry{Name: "ep", Key: string(priv)})
+	s, err := startSession(&model.Entry{Name: "ep", Key: string(priv)}, "u")
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.setPeer(os.Getpid()) // this test process plays ssh
 	conn, err := dialAgent(s.sock)
 	if err != nil {
 		s.close()
@@ -251,6 +252,81 @@ func TestSessionAgentEndpoint(t *testing.T) {
 		c2.Close()
 		t.Fatal("agent endpoint still reachable after close")
 	}
+}
+
+// H-1: the endpoint serves one login. After the first signature it accepts
+// no new connections, and the key is wiped once the signing connection
+// closes.
+func TestSessionServesOneLogin(t *testing.T) {
+	defer watchdog(t, 30*time.Second)()
+	priv, pub := genEd25519(t, "")
+	s, err := startSession(&model.Entry{Name: "one", Key: string(priv)}, "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	s.setPeer(os.Getpid())
+	conn, err := dialAgent(s.sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := agent.NewClient(conn)
+	if _, err := c.Sign(pub, []byte("not a login")); err == nil {
+		t.Fatal("signed arbitrary data")
+	}
+	// A refused request does not use up the session.
+	if c2, err := dialAgent(s.sock); err != nil {
+		t.Fatalf("endpoint closed after a refused request: %v", err)
+	} else {
+		c2.Close()
+	}
+	login := userauthData("u", "publickey", pub.Type(), pub, nil)
+	if _, err := c.Sign(pub, login); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		c3, err := dialAgent(s.sock)
+		if err == nil {
+			c3.Close()
+		}
+		return err != nil
+	}, "endpoint closed after login")
+	// The open connection is ssh's own; it stays usable until ssh closes it.
+	if keys, err := c.List(); err != nil || len(keys) != 1 {
+		t.Fatalf("existing connection: %v %v", keys, err)
+	}
+	conn.Close()
+	waitFor(t, func() bool { s.agent.mu.Lock(); defer s.agent.mu.Unlock(); return s.agent.wiped }, "key wiped after the last connection closed")
+}
+
+// H-1: an agent never used for a login closes after agentIdleTimeout.
+func TestSessionIdleTimeout(t *testing.T) {
+	defer watchdog(t, 30*time.Second)()
+	old := agentIdleTimeout
+	agentIdleTimeout = 200 * time.Millisecond
+	defer func() { agentIdleTimeout = old }()
+	priv, _ := genEd25519(t, "")
+	s, err := startSession(&model.Entry{Name: "idle", Key: string(priv)}, "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	waitFor(t, func() bool { s.agent.mu.Lock(); defer s.agent.mu.Unlock(); return s.agent.wiped }, "idle agent wiped")
+	if c, err := dialAgent(s.sock); err == nil {
+		c.Close()
+		t.Fatal("idle endpoint still reachable")
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool, what string) {
+	t.Helper()
+	for i := 0; i < 200; i++ {
+		if cond() {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting: %s", what)
 }
 
 // End to end: ssh -N -L through sshman's session agent. The forward listens

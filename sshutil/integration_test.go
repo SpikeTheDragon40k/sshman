@@ -559,3 +559,55 @@ func TestIntegrationLocalForward(t *testing.T) {
 		t.Fatalf("agent forwarding requested:\n%s", l.log())
 	}
 }
+
+// H-1 against a real sshd: while the session is still running, the agent
+// socket is already gone (it served the login), so other processes of the
+// user cannot use the key through it.
+func TestIntegrationAgentClosedAfterLogin(t *testing.T) {
+	l := newLab(t, "")
+	l.trustHostKey()
+	e := l.entry(t, "oneshot", true)
+	sessionDirs := func() map[string]bool {
+		m := map[string]bool{}
+		for _, base := range []string{os.TempDir(), "/tmp"} {
+			ds, _ := filepath.Glob(filepath.Join(base, "sshman-*"))
+			for _, d := range ds {
+				m[d] = true
+			}
+		}
+		return m
+	}
+	before := sessionDirs()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := l.connect(e, Options{}, "sleep", "3")
+		done <- err
+	}()
+	var dir string
+	for deadline := time.Now().Add(10 * time.Second); dir == "" && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		for d := range sessionDirs() {
+			if !before[d] {
+				dir = d
+			}
+		}
+	}
+	if dir == "" {
+		t.Fatal("session directory not found")
+	}
+	time.Sleep(1500 * time.Millisecond) // logged in, "sleep 3" running
+	select {
+	case err := <-done:
+		t.Fatalf("session ended early: %v", err)
+	default:
+	}
+	if _, err := os.Stat(filepath.Join(dir, "agent.sock")); !os.IsNotExist(err) {
+		t.Fatalf("agent socket still present during the session (%v)", err)
+	}
+	if c, err := net.Dial("unix", filepath.Join(dir, "agent.sock")); err == nil {
+		c.Close()
+		t.Fatal("agent still reachable during the session")
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+}

@@ -582,6 +582,7 @@ func (a *App) Update(name string, in UpdateInput) error {
 			return usage(err)
 		}
 	}
+	unpinned := false
 	var fwds []string
 	if in.Forwards != nil {
 		var err error
@@ -589,7 +590,6 @@ func (a *App) Update(name string, in UpdateInput) error {
 			return err
 		}
 	}
-	unpinned := false
 	err := a.update(func(entries []model.Entry) ([]model.Entry, error) {
 		e := model.FindByName(entries, name)
 		if e == nil {
@@ -728,9 +728,9 @@ type EntryView struct {
 	CreatedAt     *time.Time `json:"created_at,omitempty"`
 	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
 	KeyCreatedAt  *time.Time `json:"key_created_at,omitempty"`
-	Forwards      []string   `json:"forwards,omitempty"`
 	// HostKeys are the fingerprints of pinned host keys.
 	HostKeys []string `json:"host_keys,omitempty"`
+	Forwards []string `json:"forwards,omitempty"`
 }
 
 func timePtr(t time.Time) *time.Time {
@@ -974,10 +974,15 @@ func (a *App) Connect(name string, in ConnectInput) error {
 	if in.Tunnel && len(in.RemoteCommand) > 0 {
 		return usage(errors.New("--tunnel runs no remote command; remove the command after --"))
 	}
-	e, _, err := a.find(name)
+	found, entries, err := a.find(name)
 	if err != nil {
 		return err
 	}
+	// Keep only this entry: the other entries' keys must not stay reachable
+	// for the whole session or tunnel (H-4).
+	e := new(model.Entry)
+	*e = *found
+	dropEntries(entries)
 	var saved []sshutil.Forward
 	if !in.NoSavedForwards && len(e.Forwards) > 0 {
 		// The policy is re-checked on use, whatever wrote the vault.
@@ -1029,20 +1034,41 @@ func describeForward(spec string) string {
 	return fmt.Sprintf("%s -> %s:%d (%s)", f.LocalAddr(), f.Host, f.HostPort, f)
 }
 
+// dropEntries removes the references to decrypted entries (and so to their
+// private keys) so the garbage collector can reclaim them. Go strings cannot
+// be overwritten, so this limits how long keys stay reachable; it does not
+// erase them.
+func dropEntries(entries []model.Entry) {
+	clear(entries)
+}
+
 // SendKey installs the entry's public key on its host. With via, the vault
 // key of another entry is used to log in; otherwise ssh may ask for the
 // account password.
 func (a *App) SendKey(name, via string, acceptNew bool) error {
-	e, entries, err := a.find(name)
+	found, entries, err := a.find(name)
 	if err != nil {
 		return err
 	}
+	e := new(model.Entry)
+	*e = *found
 	var viaEntry *model.Entry
 	if via != "" {
-		if viaEntry = model.FindByName(entries, via); viaEntry == nil {
+		v := model.FindByName(entries, via)
+		if v == nil {
 			return fmt.Errorf("%w: %q", ErrEntryNotFound, via)
 		}
+		viaEntry = new(model.Entry)
+		*viaEntry = *v
 	}
+	// Only the public key of the entry being installed is needed; derive
+	// it (and check it matches) before dropping the private key.
+	line, err := sshutil.EntryPublicKey(e.Key, e.PubKey)
+	if err != nil {
+		return fmt.Errorf("entry %q: %w", e.Name, err)
+	}
+	e.PubKey, e.Key = line, ""
+	dropEntries(entries)
 	a.notef("Installing the public key of %q on %s ...", e.Name, e.AddrPort())
 	return sshutil.SendPublicKey(e, viaEntry, a.sshOptions(acceptNew, nil))
 }

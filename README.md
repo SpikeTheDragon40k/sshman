@@ -82,7 +82,7 @@ Completion covers commands and flags; it never lists entry names, since that wou
 
 ### Releases
 
-Releases are made on demand from **this repository (`sshman-org/sshman`)**, never from a fork: Actions → Release → Run workflow, enter a new version (e.g. `v1.2.3`). The workflow tests and builds the selected branch, creates the tag and opens a draft release with binaries, `SHA256SUMS`, provenance attestations and the AUR files for that version. A maintainer reviews and publishes the draft.
+Releases are made on demand from **this repository (`sshman-org/sshman`)**, never from a fork: Actions → Release → Run workflow, enter a new version (e.g. `v1.2.3`). The workflow tests and builds the selected branch, creates the tag and opens a draft release with binaries, `SHA256SUMS`, and provenance attestations. A maintainer reviews and publishes the draft.
 
 ### Platform support
 
@@ -175,7 +175,7 @@ sshman update --name htpc --clear-forwards
 Keep in mind that a tunnel, like `ssh -L`:
 
 * **Opens the service to every local process.** Any program or local user on your machine can connect to `127.0.0.1:PORT` while the tunnel is open, and reaches the remote service as if it ran on the server. A web page in your browser can also send requests to it, so keep the remote web UI's own login enabled.
-* **Keeps the session agent available for as long as it runs.** As with any open `connect` session, processes running as your user can ask the agent to sign with the key (they can't extract it). A long-lived `--tunnel` lengthens that window, so close tunnels you no longer use.
+* **Does not keep your key usable.** The session agent serves the login and then closes, so a long-running tunnel does not leave the key usable by other programs (see [Security model](#security-model)).
 
 ### Host keys
 
@@ -258,11 +258,15 @@ The whole header is authenticated as GCM additional data. Vaults written by olde
 * the decrypted key lives only in sshman's memory and in a read-only agent reachable through a 0600 socket in a 0700 temporary directory;
 * only the public key is written to that directory, and the directory is removed when ssh exits;
 * the agent answers only "list" and "sign": keys can't be added, removed or locked through it;
+* it signs **only SSH login requests** for the entry's user and key, so it can't be used to sign git commits, `ssh-keygen -Y` signatures or other data;
+* it serves **one login**. After the first signature it stops accepting connections and removes its socket; once ssh's connection closes, the key is wiped from memory. An agent never used for a login closes after 5 minutes;
+* **on Linux** it only serves the `ssh` process sshman started (or that process's children), checked with the socket's peer credentials. Another program running as you can't use it, even during the moment before login;
+* only the selected entry stays in memory during a session; the other decrypted entries are released straight after the vault is read;
 * agent forwarding is off even if `~/.ssh/config` says `ForwardAgent yes`;
-* port forwards listen on loopback unless you pass `--allow-remote-bind`, whatever `~/.ssh/config` says; the agent stays available for as long as the session or tunnel runs (see [Tunnels](#tunnels-port-forwarding));
+* port forwards listen on loopback unless you pass `--allow-remote-bind`, whatever `~/.ssh/config` says (see [Tunnels](#tunnels-port-forwarding));
 * your own `SSH_AUTH_SOCK` agent is left untouched.
 
-**sshman does not protect against** malware running as your user or as root: it could read memory, keylog the password or use the agent while a session is open. On Linux, sshman marks itself non-dumpable (blocking same-user ptrace) and disables core dumps on all Unix systems, but Go cannot guarantee that every copy of a secret is erased from memory. Backups or sync tools may keep older copies of the vault, possibly encrypted under an old password.
+**sshman does not protect against** malware running as your user or as root: it could keylog the vault password, replace the `sshman` or `ssh` binaries, or read memory. On Linux, sshman marks itself non-dumpable (blocking same-user ptrace) and disables core dumps on all Unix systems, but Go cannot guarantee that every copy of a secret is erased from memory: wiping is best effort, and decrypted keys can reach swap or a hibernation image unless those are encrypted. The process check on the agent is Linux-only; on macOS and Windows the endpoint's owner-only permissions, the one-login limit and the signing filter apply. Backups or sync tools may keep older copies of the vault, possibly encrypted under an old password.
 
 See [SECURITY.md](SECURITY.md) and the remediation reports in [`docs/remediation/`](docs/remediation/).
 
@@ -289,6 +293,7 @@ See [SECURITY.md](SECURITY.md) and the remediation reports in [`docs/remediation
 | `Host key verification failed` | Unknown host: connect once interactively and confirm the fingerprint, or use `--accept-new-host-key`. Changed host key: investigate before touching `known_hosts` |
 | `a terminal is required to enter the password` | Run from an interactive terminal; sshman never reads passwords from pipes |
 | Windows: `… grants access to BUILTIN\Users` (or another account) | Run the `icacls` command shown in the error, or move the vault into your user profile |
+| `sshman agent: refusing to sign …` or `Permission denied (publickey)` after a long pause | The session agent serves one login and closes after 5 minutes unused (for example if a host key prompt was left waiting). Run `connect` again. On Linux it only answers the `ssh` that sshman started, so an `ssh` wrapper must run ssh as its child, or `exec` it |
 | Anything else | `sshman doctor` |
 
 ---

@@ -6,11 +6,11 @@ Security fixes are made on the default branch and in the latest release. Vaults 
 
 ## Scope and threat model (summary)
 
-sshman protects SSH private keys and connection profiles **at rest**, in an AES-256-GCM vault keyed with Argon2id. During `connect`, it limits the decrypted key to the sshman process and a read-only, session-scoped agent that is never forwarded. In scope:
+sshman protects SSH private keys and connection profiles **at rest**, in an AES-256-GCM vault keyed with Argon2id. During `connect`, it limits the decrypted key to the sshman process and a read-only agent that is never forwarded, signs only SSH logins for the entry, serves a single login (then wipes the key), and on Linux answers only the ssh process sshman started. In scope:
 
 * recovering vault contents without the password, or tampering with them undetected;
 * sshman following symlinks or using unsafe locations or permissions;
-* a remote host, ssh_config setting or crafted entry obtaining use of the vault key;
+* a remote host, ssh_config setting, crafted entry or another local process obtaining use of the vault key through the session agent;
 * command or option injection through entry fields or public keys;
 * secrets in arguments, output, logs or files on disk.
 

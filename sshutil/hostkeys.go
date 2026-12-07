@@ -96,7 +96,7 @@ func PinHostKey(e *model.Entry, opts Options) ([]string, error) {
 	if e.Key == "" {
 		return nil, fmt.Errorf("entry %q has no private key to log in with", e.Name)
 	}
-	s, err := startSession(e)
+	s, err := startSession(e, e.User)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +112,7 @@ func PinHostKey(e *model.Entry, opts Options) ([]string, error) {
 	opts.RemoteCommand = []string{"true"}
 	args := append(slices.Clone(opts.testArgs), knownHostsArgs(opt)...)
 	args = append(args, connectArgs(e, s.sock, s.pubFile, &opts)...)
-	if _, err := runSSH(opts.sshPath(), args, &opts); err != nil {
+	if _, err := runSSH(opts.sshPath(), args, &opts, s.setPeer); err != nil {
 		return nil, err
 	}
 	data, err := os.ReadFile(file)

@@ -124,7 +124,9 @@ func checkKeyStrength(raw any) error {
 
 // ParseStoredKey parses a private key already stored in the vault.
 func ParseStoredKey(pemData string) (any, ssh.Signer, error) {
-	raw, err := ssh.ParseRawPrivateKey([]byte(pemData))
+	b := []byte(pemData)
+	defer clear(b)
+	raw, err := ssh.ParseRawPrivateKey(b)
 	if err != nil {
 		var missing *ssh.PassphraseMissingError
 		if errors.As(err, &missing) {
@@ -192,11 +194,12 @@ func MatchPublicKey(pubLine string, km *KeyMaterial) error {
 func EntryPublicKey(privPEM, pubLine string) (string, error) {
 	var derived string
 	if privPEM != "" {
-		_, signer, err := ParseStoredKey(privPEM)
+		raw, signer, err := ParseStoredKey(privPEM)
 		if err != nil {
 			return "", err
 		}
 		derived = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))
+		wipeKey(raw)
 	}
 	if strings.TrimSpace(pubLine) == "" {
 		if derived == "" {

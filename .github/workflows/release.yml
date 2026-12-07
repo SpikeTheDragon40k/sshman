@@ -13,9 +13,8 @@ name: Release
 # from a fork: a fork's tags would otherwise diverge from upstream's tags of
 # the same name, and packages point at upstream.
 #
-# The draft also carries aur_<version>.tar.gz: the sshman and sshman-bin AUR
-# packages (PKGBUILD + .SRCINFO) for this version, with real checksums. See
-# packaging/arch/README.md for publishing them.
+# AUR packages are not built or uploaded here; a maintainer renders them by
+# hand after publishing (see packaging/arch/README.md).
 on:
   workflow_dispatch:
     inputs:
@@ -67,10 +66,6 @@ jobs:
               -o "dist/sshman_${VERSION}_${os}_${arch}${ext}" .
           done
           cd dist && sha256sum sshman_* > SHA256SUMS && cat SHA256SUMS
-      - name: AUR packages
-        run: |
-          packaging/arch/render.sh release "$VERSION" "$GITHUB_SHA" dist/SHA256SUMS aur "$GITHUB_REPOSITORY"
-          tar -C aur -czf "dist/aur_${VERSION}.tar.gz" sshman sshman-bin
       - name: create and push tag
         run: |
           git config user.name "github-actions[bot]"
