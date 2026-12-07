@@ -12,7 +12,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -317,7 +316,12 @@ func Connect(e *model.Entry, opts Options) error {
 	// PEM text, so this function no longer references it (H-4).
 	dest := *e
 	dest.Key = ""
-	interrupted, err := runSSH(opts.sshPath(), append(slices.Clone(opts.testArgs), connectArgs(&dest, s.sock, s.pubFile, &opts)...), &opts, s.setPeer)
+	args, done, err := sshArgs(&dest, &opts, connectArgs(&dest, s.sock, s.pubFile, &opts))
+	if err != nil {
+		return err
+	}
+	defer done()
+	interrupted, err := runSSH(opts.sshPath(), args, &opts, s.setPeer)
 	if err != nil && opts.TunnelOnly && interrupted && ExitCode(err) >= 0 {
 		return nil // Ctrl-C is how a tunnel is closed
 	}

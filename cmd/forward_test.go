@@ -14,9 +14,9 @@ import (
 	"github.com/sshman-org/sshman/app"
 )
 
-// fakeSSH installs an "ssh" that records its arguments, one per line, and
+// recordSSH installs an "ssh" that records its arguments, one per line, and
 // returns a function reading them (nil when ssh did not run).
-func fakeSSH(t *testing.T, h *harness) func() []string {
+func recordSSH(t *testing.T, h *harness) func() []string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("fake ssh is a shell script")
@@ -65,7 +65,7 @@ func newForwardHarness(t *testing.T) (*harness, func() []string) {
 	if code := h.run("genkey", "--name", "htpc", "--user", "spike", "--host", "192.168.1.152"); code != 0 {
 		t.Fatalf("genkey: %s", h.errb.String())
 	}
-	return h, fakeSSH(t, h)
+	return h, recordSSH(t, h)
 }
 
 func TestConnectLocalForwardFlags(t *testing.T) {

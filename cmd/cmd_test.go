@@ -56,6 +56,7 @@ type harness struct {
 	vault  string
 	prompt *fakePrompt
 	stdin  string
+	ssh    string // fake ssh executable, if set
 	out    bytes.Buffer
 	errb   bytes.Buffer
 	// configure, if set, adjusts the app after the defaults (tests).
@@ -82,6 +83,7 @@ func (h *harness) run(args ...string) int {
 		},
 		Configure: func(a *app.App) {
 			a.Clipboard = func(string) error { return nil }
+			a.SSH.SSHPath = h.ssh
 			if h.configure != nil {
 				h.configure(a)
 			}
@@ -451,6 +453,29 @@ func TestRestoreCommand(t *testing.T) {
 	h.pw(goodPW)
 	if code := h.run("list"); code != 0 {
 		t.Fatal(h.errb.String())
+	}
+}
+
+// A pre-v2 backup made with a padded password must restore with the
+// password as typed, like every other command.
+func TestRestoreLegacyTrimmedBackup(t *testing.T) {
+	h := newHarness(t)
+	data, err := os.ReadFile("testdata/legacy-trimmed.vssh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vault.BackupPath(h.vault), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.vault, []byte("corrupted-corrupted-corrupted-corrupted-corrupted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.pw("  spaced legacy pass  ")
+	if code := h.run("restore", "--yes"); code != 0 {
+		t.Fatalf("restore: %s", h.errb.String())
+	}
+	if !strings.Contains(h.errb.String(), ".corrupt-") {
+		t.Fatalf("kept file not reported: %s", h.errb.String())
 	}
 }
 

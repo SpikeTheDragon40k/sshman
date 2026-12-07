@@ -1,16 +1,18 @@
-<img src="https://raw.githubusercontent.com/SpikeTheDragon40k/sshman/refs/heads/main/Sshmanlogo.png" alt="sshmanlogo" width="200"/>
+<img src="https://raw.githubusercontent.com/sshman-org/sshman/refs/heads/main/Sshmanlogo.png" alt="sshmanlogo" width="200"/>
 <br>
 
 # sshman
-[![Go Reference](https://pkg.go.dev/badge/github.com/sshman-org/sshman.svg)](https://pkg.go.dev/github.com/sshman-org/sshman)
+[![Go Reference](https://pkg.go.dev/badge/github.com/sshman-org/sshman.svg)](https://pkg.go.dev/github.com/sshman-org/sshman) [![Website](https://img.shields.io/badge/website-sshman--org.github.io-blue)](https://sshman-org.github.io/sshman/)
 
 `sshman` is a small command-line SSH key and connection manager. It keeps your SSH connection profiles **and their private keys** in a single password-encrypted vault file, and connects with OpenSSH without ever writing a private key to disk.
+
+🌐 **Website:** <https://sshman-org.github.io/sshman/>
 
 * Vault encrypted with **AES-256-GCM**, key derived with **Argon2id** (t=3, 64 MiB, p=4), with an authenticated, versioned header
 * `connect` loads the key into a **private, read-only, per-session agent** that only your `ssh` child process uses; **agent forwarding is always disabled** for it
 * Safe vault writes: locked, atomic, fsynced, with an automatic encrypted backup and `restore`
 * Generate ed25519 (default) or RSA 3072/4096 keys, or import existing keys (passphrase-protected keys are supported)
-* Install a public key on a server (`sendkey`), including password-only servers and key rotation (`--via`)
+* Install a public key on a server (`sendkey`), including password-only servers, and rotate keys in one step (`rotate`)
 * Tags, favorites, notes, search, JSON output, explicit exit codes, shell completion
 * No daemon, no network service, no telemetry, no cloud sync
 
@@ -129,6 +131,8 @@ cat id_ed25519 | sshman add --name db2 --user admin --host 10.0.0.6 --key -   # 
 | `delete --name N` | Delete an entry (asks; `--yes` to skip) |
 | `connect --name N [-L SPEC]… [--tunnel] [-- CMD…]` | SSH session (or remote command, or tunnel only) with the vault key |
 | `sendkey --name N [--via M]` | Append the public key to the remote `authorized_keys`, unless already present |
+| `rotate --name N [--type T] [--bits B]` | Replace the entry's key on its host and in the vault, then remove the old key from `authorized_keys` |
+| `pin --name N [--clear]` | Pin the server's host key in the vault; ssh then trusts only that key for the entry |
 | `passwd` | Change the vault password; re-encrypts with current parameters |
 | `restore` | Replace a damaged vault with its automatic backup |
 | `doctor` | Check vault location, permissions, format and ssh, without the password |
@@ -136,6 +140,8 @@ cat id_ed25519 | sshman add --name db2 --user admin --host 10.0.0.6 --key -   # 
 | `man` | Print the manual page (roff) |
 
 Every command accepts `--vault PATH`; `sshman --vault PATH <command>` also works.
+
+Commands that act on one existing entry also take the name as an argument: `sshman connect web` is `sshman connect --name web`. Flags go before the name, and a remote command goes after `--`: `sshman connect --accept-new-host-key web -- uptime`.
 
 ### Tunnels (port forwarding)
 
@@ -175,16 +181,31 @@ Keep in mind that a tunnel, like `ssh -L`:
 
 `connect` and `sendkey` follow **your** OpenSSH host-key policy: by default OpenSSH asks you to confirm an unknown host's fingerprint. Pass `--accept-new-host-key` to record an unknown key without asking. A changed key is always refused.
 
+To make the vault the source of truth for a server's identity, pin its host key:
+
+```bash
+sshman pin web            # connects with an empty known_hosts: check the fingerprint ssh shows, then accept
+sshman show web           # Host key:     pinned ssh-ed25519 SHA256:…
+```
+
+From then on `connect`, `sendkey` and `rotate` for that entry trust **only** the pinned key: `~/.ssh/known_hosts` and the system file are ignored, and a different key is refused even with `--accept-new-host-key`. The pin travels with the encrypted vault. Run `pin` again to replace it (after a legitimate server key change), or `pin --clear` to go back to known_hosts. Changing the entry's host or port with `update` removes the pin.
+
 ### Key rotation
 
 ```bash
 sshman list --key-older-than 365                       # find old keys
-sshman genkey --name web-2027 --user deploy --host web.example.com
-sshman sendkey --name web-2027 --via web               # log in with the old key to install the new one
-sshman connect --name web-2027 -- true                 # verify
-# remove the old key line from the server's authorized_keys, then:
-sshman delete --name web --yes
+sshman rotate --name web                               # new key in, old key out
 ```
+
+`rotate` asks for the vault password once, then:
+
+1. generates a new key and installs it on the host, logging in with the current key;
+2. saves the new key in the vault (the previous vault stays in the backup);
+3. logs in with the new key, which proves it works, and removes the old key from `authorized_keys`.
+
+The old key is only removed once the new one is saved and has logged in, so a failure at any step leaves you a working way in. If the last step fails, `rotate` prints the old key line to remove by hand. Other lines in `authorized_keys` are left untouched.
+
+To rotate by hand instead (for example to keep both keys for a while), use `genkey` for a new entry, then `sendkey --via` with the old one.
 
 ### Scripting
 
