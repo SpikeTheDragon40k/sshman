@@ -21,6 +21,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: zsh and fish (the completion scripts are syntax-checked with them)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q zsh fish
       - run: go build ./...
       - run: go vet ./...
       - run: go test -count=1 -timeout 5m ./...
@@ -43,6 +46,13 @@ jobs:
         run: go run honnef.co/go/tools/cmd/staticcheck@latest ./... && go run honnef.co/go/tools/cmd/staticcheck@latest -tags integration ./...
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: Arch packaging (syntax, .SRCINFO in sync, release rendering)
+        run: |
+          bash -n packaging/arch/render.sh packaging/arch/*/PKGBUILD
+          packaging/arch/render.sh srcinfo packaging/arch/sshman packaging/arch/sshman-git
+          git diff --exit-code -- packaging/arch || { echo "::error::run packaging/arch/render.sh srcinfo packaging/arch/sshman packaging/arch/sshman-git"; exit 1; }
+          printf '%064d  sshman_v9.9.9_linux_amd64\n%064d  sshman_v9.9.9_linux_arm64\n' 1 2 > "$RUNNER_TEMP/SUMS"
+          packaging/arch/render.sh release v9.9.9 "$GITHUB_SHA" "$RUNNER_TEMP/SUMS" "$RUNNER_TEMP/aur"
       - name: no committed executables (S-09)
         run: |
           bad=$(git ls-files -z | xargs -0 file --mime-type | grep -E 'application/(x-executable|x-pie-executable|x-sharedlib|x-mach-binary|x-dosexec|vnd.microsoft.portable-executable)' || true)

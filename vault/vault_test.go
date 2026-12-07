@@ -422,3 +422,50 @@ func TestInspect(t *testing.T) {
 		t.Fatalf("legacy inspect %+v %v", info, err)
 	}
 }
+
+// Saved forwards (added after format v2) are optional: vaults without them
+// still load, and vaults with them round-trip.
+func TestForwardsCompatibility(t *testing.T) {
+	// Legacy v1 fixture: no forwards, before and after the upgrade write.
+	path := newVaultPath(t)
+	data, err := os.ReadFile("testdata/legacy-v1.vssh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := Load(path, pw("legacy-fixture-password"))
+	if err != nil || len(entries) != 2 || entries[0].Forwards != nil || entries[1].Forwards != nil {
+		t.Fatalf("legacy load: %v %+v", err, entries)
+	}
+	if err := Update(path, pw("legacy-fixture-password"), func(e []model.Entry) ([]model.Entry, error) {
+		e[0].Forwards = []string{"3000:localhost:3000", "[::1]:8080:[::1]:80"}
+		return e, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = Load(path, pw("legacy-fixture-password"))
+	if err != nil || len(entries[0].Forwards) != 2 || entries[0].Forwards[1] != "[::1]:8080:[::1]:80" || entries[1].Forwards != nil {
+		t.Fatalf("after save: %v %+v", err, entries)
+	}
+
+	// A v2 vault written without the field (as by older versions).
+	v2 := newVaultPath(t)
+	old := sampleEntries()
+	for i := range old {
+		old[i].Forwards = nil
+	}
+	if err := Save(v2, pw("pw-for-v2-vault"), old); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(v2, pw("pw-for-v2-vault"))
+	if err != nil || len(got) != len(old) {
+		t.Fatalf("v2 load: %v", err)
+	}
+	for _, e := range got {
+		if e.Forwards != nil {
+			t.Fatalf("forwards appeared: %+v", e)
+		}
+	}
+}

@@ -104,22 +104,24 @@ func (a *App) notef(format string, args ...any) {
 // holds a path, never a secret.
 const EnvVault = "SSHMAN_VAULT"
 
-// LegacyVaultFile is the CWD-relative default used before v2.
+// LegacyVaultFile is the CWD-relative default used before v2. It is never
+// opened implicitly: the vault location must not depend on the directory
+// sshman happens to run in.
 const LegacyVaultFile = "vault.vssh"
 
 // DefaultVaultPath is <user config dir>/sshman/vault.vssh, e.g.
-// ~/.config/sshman/vault.vssh on Linux (S-10).
+// ~/.config/sshman/vault.vssh on Linux (or $XDG_CONFIG_HOME/sshman/vault.vssh).
 func DefaultVaultPath() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
-		return "", fmt.Errorf("cannot determine the user configuration directory (%v); pass --vault", err)
+		return "", fmt.Errorf("cannot determine the user configuration directory (%v); pass --vault or set %s", err, EnvVault)
 	}
 	return filepath.Join(dir, "sshman", "vault.vssh"), nil
 }
 
 // ResolveVaultPath picks the vault: --vault, then $SSHMAN_VAULT, then the
-// per-user default. For compatibility, a ./vault.vssh from an older version
-// is still used (with a warning) when no default vault exists yet.
+// per-user default. The working directory is never consulted; a ./vault.vssh
+// left by an older version only produces a note on how to move it.
 func ResolveVaultPath(flag string, getenv func(string) string, stderr io.Writer) (string, error) {
 	if flag != "" {
 		return flag, nil
@@ -131,14 +133,14 @@ func ResolveVaultPath(flag string, getenv func(string) string, stderr io.Writer)
 	if err != nil {
 		return "", err
 	}
-	if _, err := os.Lstat(def); err == nil {
-		return def, nil
-	}
-	if fi, err := os.Lstat(LegacyVaultFile); err == nil && fi.Mode().IsRegular() {
-		abs, _ := filepath.Abs(LegacyVaultFile)
-		fmt.Fprintf(stderr, "warning: using %s from the current directory (pre-v2 default).\n"+
-			"         Move it to %s or pass --vault to silence this warning.\n", abs, def)
-		return abs, nil
+	if _, err := os.Lstat(def); err != nil {
+		if fi, err := os.Lstat(LegacyVaultFile); err == nil && fi.Mode().IsRegular() {
+			abs, _ := filepath.Abs(LegacyVaultFile)
+			fmt.Fprintf(stderr, "note: ignoring %s in the current directory (older sshman versions kept the vault there).\n"+
+				"      To keep using it, move it:  mkdir -p \"%s\" && mv \"%s\" \"%s\"\n"+
+				"      or select it with --vault or %s.\n",
+				abs, filepath.Dir(def), abs, def, EnvVault)
+		}
 	}
 	return def, nil
 }
@@ -413,10 +415,26 @@ type EntryInput struct {
 	Tags             []string
 	Notes            string
 	Favorite         bool
+	Forwards         []string
 }
 
 func (in *EntryInput) entry() model.Entry {
 	return model.Entry{Name: in.Name, User: in.User, Host: in.Host, Port: in.Port, Tags: normalizeTags(in.Tags), Notes: in.Notes, Favorite: in.Favorite}
+}
+
+// savedForwards validates forwards to store in an entry and returns their
+// canonical form. Saved forwards must listen on loopback: a wider bind is
+// only possible per connection, with --allow-remote-bind.
+func savedForwards(specs []string) ([]string, error) {
+	fwds, err := sshutil.ParseForwards(specs, false)
+	if err != nil {
+		return nil, usage(err)
+	}
+	var out []string
+	for _, f := range fwds {
+		out = append(out, f.String())
+	}
+	return out, nil
 }
 
 func normalizeTags(tags []string) []string {
@@ -457,6 +475,11 @@ func (a *App) Add(in EntryInput, keySrc, pubKey string) error {
 	if err := validateTags(e.Tags); err != nil {
 		return usage(err)
 	}
+	fwds, err := savedForwards(in.Forwards)
+	if err != nil {
+		return err
+	}
+	e.Forwards = fwds
 	km, err := a.readKeySource(keySrc)
 	if err != nil {
 		return err
@@ -484,6 +507,11 @@ func (a *App) GenKey(in EntryInput, keyType string, bits int) error {
 	if err := validateTags(e.Tags); err != nil {
 		return usage(err)
 	}
+	fwds, err := savedForwards(in.Forwards)
+	if err != nil {
+		return err
+	}
+	e.Forwards = fwds
 	gen, err := keyGenerator(keyType, bits, "sshman:"+e.Name)
 	if err != nil {
 		return err
@@ -534,6 +562,8 @@ type UpdateInput struct {
 	KeySrc, PubKey    *string
 	Tags              *[]string
 	Favorite          *bool
+	// Forwards replaces the saved forwards; an empty slice clears them.
+	Forwards *[]string
 }
 
 // Update changes fields of an existing entry.
@@ -550,6 +580,13 @@ func (a *App) Update(name string, in UpdateInput) error {
 		tags = normalizeTags(*in.Tags)
 		if err := validateTags(tags); err != nil {
 			return usage(err)
+		}
+	}
+	var fwds []string
+	if in.Forwards != nil {
+		var err error
+		if fwds, err = savedForwards(*in.Forwards); err != nil {
+			return err
 		}
 	}
 	unpinned := false
@@ -579,6 +616,9 @@ func (a *App) Update(name string, in UpdateInput) error {
 		}
 		if in.Tags != nil {
 			e.Tags = tags
+		}
+		if in.Forwards != nil {
+			e.Forwards = fwds
 		}
 		if km != nil {
 			e.Key, e.PubKey, e.KeyCreatedAt = km.PrivatePEM, km.AuthorizedKey, a.now()
@@ -688,6 +728,7 @@ type EntryView struct {
 	CreatedAt     *time.Time `json:"created_at,omitempty"`
 	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
 	KeyCreatedAt  *time.Time `json:"key_created_at,omitempty"`
+	Forwards      []string   `json:"forwards,omitempty"`
 	// HostKeys are the fingerprints of pinned host keys.
 	HostKeys []string `json:"host_keys,omitempty"`
 }
@@ -703,7 +744,7 @@ func timePtr(t time.Time) *time.Time {
 func View(e *model.Entry) EntryView {
 	v := EntryView{
 		Name: e.Name, User: e.User, Host: e.Host, Port: e.Port,
-		Tags: e.Tags, Favorite: e.Favorite, Notes: e.Notes,
+		Tags: e.Tags, Favorite: e.Favorite, Notes: e.Notes, Forwards: e.Forwards,
 		HasPrivateKey: e.Key != "",
 		CreatedAt:     timePtr(e.CreatedAt), UpdatedAt: timePtr(e.UpdatedAt), KeyCreatedAt: timePtr(e.KeyCreatedAt),
 		HostKeys: sshutil.HostKeyFingerprints(e.HostKeys),
@@ -832,6 +873,13 @@ func (a *App) Show(name string, asJSON bool) error {
 	if v.Notes != "" {
 		fmt.Fprintf(w, "Notes:        %s\n", v.Notes)
 	}
+	for i, spec := range v.Forwards {
+		label := "Forwards:     "
+		if i > 0 {
+			label = "              "
+		}
+		fmt.Fprintf(w, "%s%s\n", label, describeForward(spec))
+	}
 	if v.KeyError != "" {
 		fmt.Fprintf(w, "Key:          ERROR: %s\n", v.KeyError)
 	} else if v.KeyType != "" {
@@ -872,7 +920,13 @@ func (a *App) Copy(name string) error {
 	if err != nil {
 		return err
 	}
-	cmd := "ssh " + e.AddrPort()
+	cmd := "ssh "
+	if fwds, err := sshutil.ParseForwards(e.Forwards, false); err == nil {
+		for _, f := range fwds {
+			cmd += "-L " + f.SSHArg() + " "
+		}
+	}
+	cmd += e.AddrPort()
 	if a.Clipboard == nil {
 		return errors.New("clipboard not available")
 	}
@@ -899,18 +953,80 @@ func (a *App) sshOptions(acceptNew bool, remote []string) sshutil.Options {
 	return o
 }
 
+// ConnectInput holds the options of connect.
+type ConnectInput struct {
+	AcceptNewHostKey bool
+	RemoteCommand    []string
+	// Forwards are extra -L forwards for this connection only.
+	Forwards []string
+	// NoSavedForwards skips the entry's saved forwards.
+	NoSavedForwards bool
+	// AllowRemoteBind permits forwards in Forwards that listen on a
+	// non-loopback address.
+	AllowRemoteBind bool
+	// Tunnel runs ssh -N: forwards only, no shell.
+	Tunnel bool
+}
+
 // Connect opens an SSH session with the entry's vault key. The vault is
 // unlocked (and its lock released) before ssh starts.
-func (a *App) Connect(name string, acceptNew bool, remote []string) error {
+func (a *App) Connect(name string, in ConnectInput) error {
+	if in.Tunnel && len(in.RemoteCommand) > 0 {
+		return usage(errors.New("--tunnel runs no remote command; remove the command after --"))
+	}
 	e, _, err := a.find(name)
 	if err != nil {
 		return err
 	}
-	err = sshutil.Connect(e, a.sshOptions(acceptNew, remote))
+	var saved []sshutil.Forward
+	if !in.NoSavedForwards && len(e.Forwards) > 0 {
+		// The policy is re-checked on use, whatever wrote the vault.
+		if saved, err = sshutil.ParseForwards(e.Forwards, false); err != nil {
+			return usage(fmt.Errorf("entry %q has an invalid saved forward (fix it with 'sshman update --name %s --forward ...' or connect with --no-forward): %v", e.Name, e.Name, err))
+		}
+	}
+	extra, err := sshutil.ParseForwards(in.Forwards, in.AllowRemoteBind)
+	if err != nil {
+		return usage(err)
+	}
+	specs := make([]string, 0, len(saved)+len(extra))
+	for _, f := range append(saved, extra...) {
+		specs = append(specs, f.String())
+	}
+	fwds, err := sshutil.ParseForwards(specs, true) // merge: duplicates and port clashes
+	if err != nil {
+		return usage(err)
+	}
+	if in.Tunnel && len(fwds) == 0 {
+		return usage(fmt.Errorf("--tunnel needs a forward: pass -L or save one with 'sshman update --name %s --forward ...'", e.Name))
+	}
+	if err := sshutil.CheckLocalPorts(fwds); err != nil {
+		return usage(err)
+	}
+	for _, f := range fwds {
+		if !f.IsLoopback() {
+			a.notef("warning: %s listens on %s and is reachable from other machines", f, f.Bind())
+		}
+		a.notef("Forwarding %s -> %s:%d on %s", f.LocalAddr(), f.Host, f.HostPort, e.Name)
+	}
+	if in.Tunnel {
+		a.notef("Tunnel only (no shell). Press Ctrl-C to close it.")
+	}
+	o := a.sshOptions(in.AcceptNewHostKey, in.RemoteCommand)
+	o.LocalForwards, o.TunnelOnly = fwds, in.Tunnel
+	err = sshutil.Connect(e, o)
 	if len(e.HostKeys) > 0 && sshutil.ExitCode(err) == 255 {
 		a.notef("note: %q has a pinned host key (see 'sshman show %s'). If ssh reported a changed host key and the change is expected, check the new fingerprint and run 'sshman pin %s' again.", name, name, name)
 	}
 	return err
+}
+
+func describeForward(spec string) string {
+	f, err := sshutil.ParseForward(spec)
+	if err != nil {
+		return fmt.Sprintf("%q (invalid: %v)", spec, err)
+	}
+	return fmt.Sprintf("%s -> %s:%d (%s)", f.LocalAddr(), f.Host, f.HostPort, f)
 }
 
 // SendKey installs the entry's public key on its host. With via, the vault

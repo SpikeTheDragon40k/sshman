@@ -1,0 +1,20 @@
+pkgbase = sshman-git
+	pkgdesc = SSH key and connection manager with an encrypted vault (development version)
+	pkgver = 1.4.0.r0.g37721fd
+	pkgrel = 1
+	url = https://github.com/sshman-org/sshman
+	arch = x86_64
+	arch = aarch64
+	license = GPL-3.0-only
+	makedepends = git
+	makedepends = go>=2:1.26
+	depends = glibc
+	depends = openssh
+	optdepends = wl-clipboard: "sshman copy" on Wayland
+	optdepends = xclip: "sshman copy" on X11
+	provides = sshman
+	conflicts = sshman
+	source = sshman::git+https://github.com/sshman-org/sshman.git#branch=main
+	sha256sums = SKIP
+
+pkgname = sshman-git

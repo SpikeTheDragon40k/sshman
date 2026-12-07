@@ -46,22 +46,41 @@ $$    $$/ $$    $$/ $$ |  $$ |$$ | $/  $$ |$$ |  $$ |$$ | $$$ |
 `
 
 func vaultFlag() cli.Flag {
-	return &cli.StringFlag{Name: "vault", Usage: "path to the vault file (default: $SSHMAN_VAULT or <config dir>/sshman/vault.vssh)"}
+	return &cli.StringFlag{Name: "vault", Usage: "path to the vault file (default: $SSHMAN_VAULT, else sshman/vault.vssh in the user config directory)"}
 }
 
 // NewApp builds the CLI application.
 func NewApp(env *Env, version string) *cli.App {
 	return &cli.App{
-		Name:                 "sshman",
-		Usage:                "manage SSH keys and connections in an encrypted vault",
+		Name:  "sshman",
+		Usage: "manage SSH keys and connections in an encrypted vault",
+		Description: "sshman keeps SSH connection profiles and their private keys in one password-encrypted vault " +
+			"(AES-256-GCM, Argon2id) and connects with OpenSSH without writing a private key to disk.\n\n" +
+			"The vault is --vault PATH, else $SSHMAN_VAULT, else $XDG_CONFIG_HOME/sshman/vault.vssh " +
+			"(~/.config/sshman/vault.vssh on Linux); never a file in the current directory. " +
+			"An encrypted backup (vault.vssh.bak) and a lock file are kept next to it.\n\n" +
+			"Exit codes: 0 ok, 1 error, 2 invalid usage, 3 wrong password or corrupted vault, 4 not found, " +
+			"5 unsafe vault file or directory, 6 already exists; connect returns ssh's own exit status.",
 		Version:              version,
 		EnableBashCompletion: true,
-		Reader:               env.Stdin,
-		Writer:               env.Stdout,
-		ErrWriter:            env.Stderr,
-		Flags:                []cli.Flag{vaultFlag()},
-		Commands:             Commands(env),
-		ExitErrHandler:       func(*cli.Context, error) {}, // main reports errors
+		// Repeatable flags are never split on commas: a forward never
+		// contains one, so a typo fails parsing instead of becoming two
+		// forwards. --tag still accepts "a,b" (normalizeTags splits it).
+		DisableSliceFlagSeparator: true,
+		Reader:                    env.Stdin,
+		Writer:                    env.Stdout,
+		ErrWriter:                 env.Stderr,
+		Flags:                     []cli.Flag{vaultFlag()},
+		Commands:                  Commands(env),
+		ExitErrHandler:            func(*cli.Context, error) {}, // main reports errors
+		// Without an Action, urfave/cli treats an unknown command as a help
+		// topic and exits 0; scripts need a usage error instead.
+		Action: func(c *cli.Context) error {
+			if c.NArg() > 0 {
+				return &app.UsageError{Err: fmt.Errorf("unknown command %q; run 'sshman help'", c.Args().First())}
+			}
+			return cli.ShowAppHelp(c)
+		},
 		CommandNotFound: func(c *cli.Context, name string) {
 			fmt.Fprintf(env.Stderr, "sshman: unknown command %q; run 'sshman help'\n", name)
 		},
@@ -119,14 +138,25 @@ func entryFlags(withPortDefault bool) []cli.Flag {
 		&cli.StringSliceFlag{Name: "tag", Usage: "tag (repeatable or comma-separated)"},
 		&cli.StringFlag{Name: "notes", Usage: "free-text notes (stored encrypted; do not put secrets here)"},
 		&cli.BoolFlag{Name: "favorite", Usage: "mark as favorite"},
+		forwardFlag("forward", "", "save a local forward applied on every connect: PORT:HOST:HOSTPORT (repeatable; loopback only)"),
 		vaultFlag(),
 	}
+}
+
+// forwardFlag is a repeatable forward option (see DisableSliceFlagSeparator).
+func forwardFlag(name, alias, usage string) cli.Flag {
+	f := &cli.StringSliceFlag{Name: name, Usage: usage, KeepSpace: true}
+	if alias != "" {
+		f.Aliases = []string{alias}
+	}
+	return f
 }
 
 func entryInput(c *cli.Context) app.EntryInput {
 	return app.EntryInput{
 		Name: c.String("name"), User: c.String("user"), Host: c.String("host"), Port: c.Int("port"),
 		Tags: c.StringSlice("tag"), Notes: c.String("notes"), Favorite: c.Bool("favorite"),
+		Forwards: c.StringSlice("forward"),
 	}
 }
 
@@ -274,6 +304,8 @@ func Commands(env *Env) []*cli.Command {
 				&cli.StringSliceFlag{Name: "tag", Usage: "replace tags (repeatable or comma-separated; empty string clears)"},
 				&cli.StringFlag{Name: "notes"},
 				&cli.BoolFlag{Name: "favorite", Usage: "set or clear (--favorite=false) the favorite mark"},
+				forwardFlag("forward", "", "replace the saved local forwards: PORT:HOST:HOSTPORT (repeatable; loopback only)"),
+				&cli.BoolFlag{Name: "clear-forwards", Usage: "remove all saved forwards"},
 				vaultFlag(),
 			},
 			Action: action(env, func(c *cli.Context, a *app.App) error {
@@ -297,6 +329,15 @@ func Commands(env *Env) []*cli.Command {
 				if c.IsSet("favorite") {
 					v := c.Bool("favorite")
 					in.Favorite = &v
+				}
+				if c.IsSet("forward") && c.Bool("clear-forwards") {
+					return &app.UsageError{Err: errors.New("use either --forward or --clear-forwards")}
+				}
+				if c.IsSet("forward") {
+					v := c.StringSlice("forward")
+					in.Forwards = &v
+				} else if c.Bool("clear-forwards") {
+					in.Forwards = &[]string{}
 				}
 				name, err := oneName(c)
 				if err != nil {
@@ -332,10 +373,17 @@ func Commands(env *Env) []*cli.Command {
 		{
 			Name:      "connect",
 			Usage:     "open an SSH session using the entry's vault key",
-			UsageText: "sshman connect --name NAME [--accept-new-host-key] [-- REMOTE COMMAND...]",
+			UsageText: "sshman connect --name NAME [--accept-new-host-key] [-L [BIND:]PORT:HOST:HOSTPORT]... [--tunnel] [-- REMOTE COMMAND...]",
+			Description: "Local port forwards (-L, plus the entry's saved forwards) listen on 127.0.0.1 unless a\n" +
+				"bind address is given; non-loopback addresses need --allow-remote-bind. A busy local port\n" +
+				"is reported before connecting. --tunnel keeps only the forwards open (like ssh -N).",
 			Flags: []cli.Flag{
 				nameFlag(),
 				&cli.BoolFlag{Name: "accept-new-host-key", Usage: "trust and record an unknown host key without asking (changed keys are still refused)"},
+				forwardFlag("local-forward", "L", "forward a local port for this connection: [BIND:]PORT:HOST:HOSTPORT (repeatable)"),
+				&cli.BoolFlag{Name: "no-forward", Usage: "do not apply the entry's saved forwards"},
+				&cli.BoolFlag{Name: "tunnel", Aliases: []string{"N"}, Usage: "open the forwards only, without a shell (like ssh -N); Ctrl-C closes them"},
+				&cli.BoolFlag{Name: "allow-remote-bind", Usage: "allow -L to listen on a non-loopback address, reachable from other machines"},
 				vaultFlag(),
 			},
 			Action: action(env, func(c *cli.Context, a *app.App) error {
@@ -343,7 +391,14 @@ func Commands(env *Env) []*cli.Command {
 				if err != nil {
 					return err
 				}
-				return a.Connect(name, c.Bool("accept-new-host-key"), remote)
+				return a.Connect(name, app.ConnectInput{
+					AcceptNewHostKey: c.Bool("accept-new-host-key"),
+					RemoteCommand:    remote,
+					Forwards:         c.StringSlice("local-forward"),
+					NoSavedForwards:  c.Bool("no-forward"),
+					AllowRemoteBind:  c.Bool("allow-remote-bind"),
+					Tunnel:           c.Bool("tunnel"),
+				})
 			}),
 		},
 		{
@@ -417,18 +472,33 @@ func Commands(env *Env) []*cli.Command {
 		},
 		{
 			Name:      "completion",
-			Usage:     "print a shell completion script (bash or zsh)",
-			UsageText: "source <(sshman completion bash)",
-			ArgsUsage: "bash|zsh",
-			Action: func(c *cli.Context) error {
-				switch c.Args().First() {
-				case "bash":
-					fmt.Fprint(env.Stdout, bashCompletion)
-				case "zsh":
-					fmt.Fprint(env.Stdout, "autoload -U +X bashcompinit && bashcompinit\n"+bashCompletion)
-				default:
-					return fmt.Errorf("usage: sshman completion bash|zsh")
+			Usage:     "print a shell completion script (bash, zsh or fish)",
+			UsageText: "sshman completion bash|zsh|fish   (see the README for installing the script)",
+			ArgsUsage: "bash|zsh|fish",
+			BashComplete: func(c *cli.Context) {
+				if c.NArg() == 0 {
+					fmt.Fprintln(env.Stdout, "bash\nzsh\nfish")
 				}
+			},
+			Action: func(c *cli.Context) error {
+				script, ok := completionScripts[c.Args().First()]
+				if !ok || c.NArg() != 1 {
+					return &app.UsageError{Err: errors.New("usage: sshman completion bash|zsh|fish")}
+				}
+				fmt.Fprint(env.Stdout, script)
+				return nil
+			},
+		},
+		{
+			Name:      "man",
+			Usage:     "print the manual page (roff), e.g. sshman man > sshman.1",
+			UsageText: "sshman man | man -l -",
+			Action: func(c *cli.Context) error {
+				page, err := c.App.ToManWithSection(1)
+				if err != nil {
+					return err
+				}
+				fmt.Fprint(env.Stdout, page)
 				return nil
 			},
 		},
@@ -469,14 +539,74 @@ func Run(env *Env, args []string, version string) int {
 	return app.ExitCode(err)
 }
 
-// bashCompletion completes commands and flags via urfave/cli's
-// --generate-bash-completion. It never lists entry names, which would
-// require the vault password.
-const bashCompletion = `_sshman_complete() {
-  local cur words
-  cur="${COMP_WORDS[COMP_CWORD]}"
-  words=$("${COMP_WORDS[0]}" "${COMP_WORDS[@]:1:$COMP_CWORD-1}" --generate-bash-completion 2>/dev/null)
+// The completion scripts complete commands and flags via urfave/cli's
+// --generate-bash-completion. They never list entry names, which would
+// require the vault password. After a flag they fall back to file names,
+// since the next word is that flag's value (e.g. --vault PATH).
+var completionScripts = map[string]string{
+	"bash": bashCompletion,
+	"zsh":  zshCompletion,
+	"fish": fishCompletion,
+}
+
+const bashCompletion = `# bash completion for sshman
+_sshman_complete() {
+  local cur="${COMP_WORDS[COMP_CWORD]}" prev="${COMP_WORDS[COMP_CWORD-1]}"
+  if [[ $COMP_CWORD -gt 1 && "$cur" != -* && "$prev" == -* ]]; then
+    COMPREPLY=()
+    return
+  fi
+  local args=("${COMP_WORDS[@]:1:COMP_CWORD-1}")
+  [[ "$cur" == -* ]] && args+=(-)
+  local words
+  words=$("${COMP_WORDS[0]}" "${args[@]}" --generate-bash-completion 2>/dev/null)
   COMPREPLY=($(compgen -W "$words" -- "$cur"))
 }
 complete -o default -F _sshman_complete sshman
+`
+
+const zshCompletion = `#compdef sshman
+# zsh completion for sshman. Install as _sshman in a directory of $fpath,
+# or load it in the current shell with: source <(sshman completion zsh)
+_sshman() {
+  local cur=${words[CURRENT]} prev=${words[CURRENT-1]}
+  if (( CURRENT > 2 )) && [[ $cur != -* && $prev == -* ]]; then
+    _files
+    return
+  fi
+  local -a args opts
+  args=("${(@)words[2,CURRENT-1]}")
+  [[ $cur == -* ]] && args+=(-)
+  opts=("${(@f)$("${words[1]}" "${args[@]}" --generate-bash-completion 2>/dev/null)}")
+  opts=(${opts:#})
+  if (( ${#opts} )); then
+    compadd -a opts
+  else
+    _files
+  fi
+}
+if [[ $funcstack[1] == _sshman ]]; then
+  _sshman "$@"
+else
+  compdef _sshman sshman
+fi
+`
+
+const fishCompletion = `# fish completion for sshman. Install as sshman.fish in a completions
+# directory, or load it in the current shell with: sshman completion fish | source
+function __sshman_complete
+    set -l tokens (commandline -opc)
+    set -l cur (commandline -ct)
+    set -l cmd $tokens[1]
+    set -e tokens[1]
+    if test (count $tokens) -gt 0; and string match -q -- '-*' $tokens[-1]; and not string match -q -- '-*' $cur
+        __fish_complete_path $cur
+        return
+    end
+    if string match -q -- '-*' $cur
+        set -a tokens -
+    end
+    $cmd $tokens --generate-bash-completion 2>/dev/null
+end
+complete -c sshman -f -a '(__sshman_complete)'
 `

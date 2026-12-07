@@ -112,7 +112,7 @@ func PinHostKey(e *model.Entry, opts Options) ([]string, error) {
 	opts.RemoteCommand = []string{"true"}
 	args := append(slices.Clone(opts.testArgs), knownHostsArgs(opt)...)
 	args = append(args, connectArgs(e, s.sock, s.pubFile, &opts)...)
-	if err := runSSH(opts.sshPath(), args, &opts); err != nil {
+	if _, err := runSSH(opts.sshPath(), args, &opts); err != nil {
 		return nil, err
 	}
 	data, err := os.ReadFile(file)

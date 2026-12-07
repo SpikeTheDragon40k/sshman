@@ -1,0 +1,56 @@
+# Maintainer: SpikeTheDragon40k
+#
+# Builds the latest commit of the main branch.
+pkgname=sshman-git
+_pkgname=sshman
+pkgver=1.4.0.r0.g37721fd
+pkgrel=1
+pkgdesc='SSH key and connection manager with an encrypted vault (development version)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/sshman-org/sshman'
+license=('GPL-3.0-only')
+depends=('glibc' 'openssh')
+makedepends=('git' 'go>=2:1.26')
+optdepends=('wl-clipboard: "sshman copy" on Wayland'
+            'xclip: "sshman copy" on X11')
+provides=("$_pkgname")
+conflicts=("$_pkgname")
+source=("$_pkgname::git+$url.git#branch=main")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$_pkgname"
+  git describe --long --tags --abbrev=7 | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+}
+
+prepare() {
+  cd "$_pkgname"
+  GOTOOLCHAIN=local GOFLAGS=-modcacherw go mod download
+}
+
+build() {
+  cd "$_pkgname"
+  export GOTOOLCHAIN=local   # never download a Go toolchain during makepkg
+  export CGO_CPPFLAGS="$CPPFLAGS" CGO_CFLAGS="$CFLAGS" CGO_CXXFLAGS="$CXXFLAGS" CGO_LDFLAGS="$LDFLAGS"
+  export GOFLAGS='-buildmode=pie -trimpath -mod=readonly -modcacherw'
+  go build -ldflags "-linkmode=external -X main.version=$(git describe --tags)" -o sshman .
+  ./sshman completion bash > completion.bash
+  ./sshman completion zsh > completion.zsh
+  ./sshman completion fish > completion.fish
+  ./sshman man > sshman.1
+}
+
+check() {
+  cd "$_pkgname"
+  GOTOOLCHAIN=local GOFLAGS='-mod=readonly -modcacherw' go test ./...
+}
+
+package() {
+  cd "$_pkgname"
+  install -Dm755 sshman -t "$pkgdir/usr/bin/"
+  install -Dm644 completion.bash "$pkgdir/usr/share/bash-completion/completions/sshman"
+  install -Dm644 completion.zsh "$pkgdir/usr/share/zsh/site-functions/_sshman"
+  install -Dm644 completion.fish "$pkgdir/usr/share/fish/vendor_completions.d/sshman.fish"
+  install -Dm644 sshman.1 "$pkgdir/usr/share/man/man1/sshman.1"
+  install -Dm644 README.md SECURITY.md -t "$pkgdir/usr/share/doc/$_pkgname/"
+}

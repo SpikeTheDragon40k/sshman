@@ -115,7 +115,8 @@ func SendPublicKey(e *model.Entry, via *model.Entry, opts Options) error {
 			return err
 		}
 		defer done()
-		return runSSH(opts.sshPath(), args, &opts)
+		_, err = runSSH(opts.sshPath(), args, &opts)
+		return err
 	}
 	if via.Key == "" {
 		return fmt.Errorf("entry %q has no private key to log in with", via.Name)
@@ -130,7 +131,8 @@ func SendPublicKey(e *model.Entry, via *model.Entry, opts Options) error {
 		return err
 	}
 	defer done()
-	return runSSH(opts.sshPath(), args, &opts)
+	_, err = runSSH(opts.sshPath(), args, &opts)
+	return err
 }
 
 // RemovePublicKey logs in with e's own vault key and removes oldLine's key
@@ -162,5 +164,6 @@ func RemovePublicKey(e *model.Entry, oldLine string, opts Options) error {
 		return err
 	}
 	defer done()
-	return runSSH(opts.sshPath(), args, &opts)
+	_, err = runSSH(opts.sshPath(), args, &opts)
+	return err
 }

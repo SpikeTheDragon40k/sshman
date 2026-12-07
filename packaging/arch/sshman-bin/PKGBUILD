@@ -1,0 +1,42 @@
+# Maintainer: SpikeTheDragon40k
+#
+# Repackages the prebuilt binaries of a published GitHub release.
+# TEMPLATE: render.sh (run by the release workflow) fills in pkgver, _tag
+# TEMPLATE: and the checksums from the release's SHA256SUMS; see README.md.
+# TEMPLATE: never publish this file with SKIP checksums.
+pkgname=sshman-bin
+_pkgname=sshman
+pkgver=0.0.0
+_tag=v0.0.0
+pkgrel=1
+pkgdesc='SSH key and connection manager with an encrypted vault (prebuilt binary)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/sshman-org/sshman'
+license=('GPL-3.0-only')
+depends=('openssh')
+optdepends=('wl-clipboard: "sshman copy" on Wayland'
+            'xclip: "sshman copy" on X11')
+provides=("$_pkgname")
+conflicts=("$_pkgname")
+options=('!debug' '!strip')
+source_x86_64=("$_pkgname-$pkgver-x86_64::$url/releases/download/$_tag/${_pkgname}_${_tag}_linux_amd64")
+source_aarch64=("$_pkgname-$pkgver-aarch64::$url/releases/download/$_tag/${_pkgname}_${_tag}_linux_arm64")
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+build() {
+  local bin="./$_pkgname-$pkgver-$CARCH"
+  chmod 755 "$bin"
+  "$bin" completion bash > completion.bash
+  "$bin" completion zsh > completion.zsh
+  "$bin" completion fish > completion.fish
+  "$bin" man > sshman.1
+}
+
+package() {
+  install -Dm755 "$_pkgname-$pkgver-$CARCH" "$pkgdir/usr/bin/sshman"
+  install -Dm644 completion.bash "$pkgdir/usr/share/bash-completion/completions/sshman"
+  install -Dm644 completion.zsh "$pkgdir/usr/share/zsh/site-functions/_sshman"
+  install -Dm644 completion.fish "$pkgdir/usr/share/fish/vendor_completions.d/sshman.fish"
+  install -Dm644 sshman.1 "$pkgdir/usr/share/man/man1/sshman.1"
+}

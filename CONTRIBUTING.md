@@ -31,6 +31,15 @@ We welcome all types of contributions – whether it's fixing bugs, improving do
    go run . --help
    ```
 
+4. **Keep your fork in sync and send changes upstream**
+
+   `sshman-org/sshman` is the upstream repository: open pull requests against it. Releases are made only there, and the release workflow refuses to run in a fork. Don't push version tags to your fork: they can diverge from upstream's tags of the same name.
+
+   ```bash
+   git remote add upstream https://github.com/sshman-org/sshman.git
+   git fetch upstream && git rebase upstream/main
+   ```
+
 ---
 
 ## 🛠️ How You Can Help
