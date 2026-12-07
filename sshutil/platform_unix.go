@@ -3,6 +3,7 @@
 package sshutil
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -58,3 +59,5 @@ func listenAgent(dir string) (net.Listener, string, error) {
 	}
 	return l, path, nil
 }
+
+func isAddrInUse(err error) bool { return errors.Is(err, syscall.EADDRINUSE) }

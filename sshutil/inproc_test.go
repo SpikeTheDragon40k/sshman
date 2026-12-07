@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -30,13 +31,24 @@ type inprocServer struct {
 	hostKey       ssh.PublicKey
 	agentRequests atomic.Int32 // auth-agent-req@openssh.com received
 	logins        atomic.Int32
+	// forwards counts direct-tcpip channels (ssh -L connections); the
+	// target of the last one is in forwardTarget. After the first one
+	// finishes, the server closes the connection when closeAfterForward is
+	// set, which ends an ssh -N client.
+	forwards          atomic.Int32
+	forwardTarget     atomic.Value
+	closeAfterForward bool
 }
 
 func startInprocServer(t *testing.T, authorized ssh.PublicKey) *inprocServer {
+	return startInprocServerWith(t, authorized, &inprocServer{})
+}
+
+func startInprocServerWith(t *testing.T, authorized ssh.PublicKey, srv *inprocServer) *inprocServer {
 	t.Helper()
 	_, hk, _ := ed25519.GenerateKey(rand.Reader)
 	hs, _ := ssh.NewSignerFromKey(hk)
-	srv := &inprocServer{hostKey: hs.PublicKey()}
+	srv.hostKey = hs.PublicKey()
 	cfg := &ssh.ServerConfig{
 		PublicKeyCallback: func(_ ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
 			if bytes.Equal(k.Marshal(), authorized.Marshal()) {
@@ -74,6 +86,10 @@ func (s *inprocServer) handle(c net.Conn, cfg *ssh.ServerConfig) {
 	s.logins.Add(1)
 	go ssh.DiscardRequests(reqs)
 	for nc := range chans {
+		if nc.ChannelType() == "direct-tcpip" {
+			go s.forward(sc, nc)
+			continue
+		}
 		if nc.ChannelType() != "session" {
 			_ = nc.Reject(ssh.UnknownChannelType, "only sessions")
 			continue
@@ -99,6 +115,45 @@ func (s *inprocServer) handle(c net.Conn, cfg *ssh.ServerConfig) {
 				}
 			}
 		}()
+	}
+}
+
+// forward serves one direct-tcpip channel by dialling its target, the way
+// sshd serves ssh -L connections.
+func (s *inprocServer) forward(sc *ssh.ServerConn, nc ssh.NewChannel) {
+	var req struct {
+		Host       string
+		Port       uint32
+		OriginHost string
+		OriginPort uint32
+	}
+	if err := ssh.Unmarshal(nc.ExtraData(), &req); err != nil {
+		_ = nc.Reject(ssh.ConnectionFailed, "bad request")
+		return
+	}
+	target := net.JoinHostPort(req.Host, fmt.Sprint(req.Port))
+	s.forwardTarget.Store(target)
+	conn, err := net.Dial("tcp", target)
+	if err != nil {
+		_ = nc.Reject(ssh.ConnectionFailed, err.Error())
+		return
+	}
+	ch, reqs, err := nc.Accept()
+	if err != nil {
+		conn.Close()
+		return
+	}
+	s.forwards.Add(1)
+	go ssh.DiscardRequests(reqs)
+	done := make(chan struct{})
+	go func() { _, _ = io.Copy(conn, ch); conn.(*net.TCPConn).CloseWrite(); close(done) }()
+	_, _ = io.Copy(ch, conn)
+	_ = ch.CloseWrite()
+	<-done
+	ch.Close()
+	conn.Close()
+	if s.closeAfterForward {
+		sc.Close()
 	}
 }
 
@@ -195,5 +250,82 @@ func TestSessionAgentEndpoint(t *testing.T) {
 	if c2, err := dialAgent(s.sock); err == nil {
 		c2.Close()
 		t.Fatal("agent endpoint still reachable after close")
+	}
+}
+
+// End to end: ssh -N -L through sshman's session agent. The forward listens
+// on 127.0.0.1, carries data both ways to a target that only the "server"
+// side dials, and no private key file appears in the session directory.
+func TestTunnelInprocServer(t *testing.T) {
+	defer watchdog(t, 60*time.Second)()
+	requireSSH(t)
+	t.Setenv("SSH_AUTH_SOCK", "")
+	priv, pub := genEd25519(t, "")
+	srv := startInprocServerWith(t, pub, &inprocServer{closeAfterForward: true})
+
+	// The "web UI": an echo service on loopback.
+	target, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	go func() {
+		for {
+			c, err := target.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
+		}
+	}()
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	localPort := free.Addr().(*net.TCPAddr).Port
+	free.Close()
+
+	fw, err := ParseForward(fmt.Sprintf("%d:127.0.0.1:%d", localPort, target.Addr().(*net.TCPAddr).Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &model.Entry{Name: "tunnel", User: "tester", Host: "127.0.0.1", Port: srv.addr.Port, Key: string(priv)}
+	var out, errb bytes.Buffer
+	opts := Options{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb, LocalForwards: []Forward{fw}, TunnelOnly: true, testArgs: sshClientConfig(t, srv)}
+	result := make(chan error, 1)
+	go func() { result <- Connect(e, opts) }()
+
+	var c net.Conn
+	for i := 0; ; i++ {
+		if c, err = net.Dial("tcp", fw.LocalAddr()); err == nil {
+			break
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("ssh exited before the forward was up: %v\n%s", err, errb.String())
+		case <-time.After(50 * time.Millisecond):
+		}
+		if i > 300 {
+			t.Fatalf("forward never listened on %s: %s", fw.LocalAddr(), errb.String())
+		}
+	}
+	if _, err := c.Write([]byte("ping through tunnel\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.(*net.TCPConn).CloseWrite()
+	got, _ := io.ReadAll(c)
+	c.Close()
+	if string(got) != "ping through tunnel\n" {
+		t.Fatalf("echo through tunnel = %q; ssh stderr: %s", got, errb.String())
+	}
+	<-result // the server hangs up after one forward; ssh -N then exits
+	if srv.forwards.Load() != 1 || srv.forwardTarget.Load() != target.Addr().String() {
+		t.Fatalf("server saw %d forwards to %v", srv.forwards.Load(), srv.forwardTarget.Load())
+	}
+	if n := srv.agentRequests.Load(); n != 0 {
+		t.Fatalf("agent forwarding requested %d time(s)", n)
+	}
+	if strings.Contains(out.String(), "AUTH_OK") {
+		t.Fatal("tunnel mode opened a shell")
 	}
 }

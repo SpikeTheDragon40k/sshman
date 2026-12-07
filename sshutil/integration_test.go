@@ -12,6 +12,7 @@ package sshutil
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -419,4 +420,76 @@ func fingerprintFile(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return ssh.FingerprintSHA256(pub)
+}
+
+// Local forwards through a real sshd. The user's config says GatewayPorts
+// yes, yet the listener is bound to loopback only: it must not be reachable
+// on the machine's other addresses.
+func TestIntegrationLocalForward(t *testing.T) {
+	l := newLab(t, "  GatewayPorts yes\n")
+	l.trustHostKey()
+	e := l.entry(t, "fwd", true)
+
+	target, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	go func() {
+		for {
+			c, err := target.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
+		}
+	}()
+	localPort := freePort(t)
+	fw, err := ParseForward(fmt.Sprintf("%d:127.0.0.1:%d", localPort, target.Addr().(*net.TCPAddr).Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	var errs string
+	go func() {
+		_, se, err := l.connect(e, Options{LocalForwards: []Forward{fw}}, "sleep", "3")
+		errs = se
+		done <- err
+	}()
+	var c net.Conn
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		if c, err = net.Dial("tcp", fw.LocalAddr()); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("forward never came up: %v\n%s", err, l.log())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_, _ = c.Write([]byte("through sshd\n"))
+	_ = c.(*net.TCPConn).CloseWrite()
+	got, _ := io.ReadAll(c)
+	c.Close()
+	if string(got) != "through sshd\n" {
+		t.Fatalf("echo = %q", got)
+	}
+	// Not reachable on non-loopback addresses despite GatewayPorts yes.
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range addrs {
+			ipn, ok := a.(*net.IPNet)
+			if !ok || ipn.IP.IsLoopback() || ipn.IP.To4() == nil {
+				continue
+			}
+			if c, err := net.DialTimeout("tcp", net.JoinHostPort(ipn.IP.String(), fmt.Sprint(localPort)), time.Second); err == nil {
+				c.Close()
+				t.Fatalf("forward reachable on %s", ipn.IP)
+			}
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("connect: %v\n%s", err, errs)
+	}
+	if strings.Contains(l.log(), "agent forwarding") {
+		t.Fatalf("agent forwarding requested:\n%s", l.log())
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -57,6 +58,8 @@ type harness struct {
 	stdin  string
 	out    bytes.Buffer
 	errb   bytes.Buffer
+	// configure, if set, adjusts the app after the defaults (tests).
+	configure func(*app.App)
 }
 
 func newHarness(t *testing.T) *harness {
@@ -77,7 +80,12 @@ func (h *harness) run(args ...string) int {
 			}
 			return ""
 		},
-		Configure: func(a *app.App) { a.Clipboard = func(string) error { return nil } },
+		Configure: func(a *app.App) {
+			a.Clipboard = func(string) error { return nil }
+			if h.configure != nil {
+				h.configure(a)
+			}
+		},
 	}
 	return Run(env, append([]string{"sshman"}, args...), "test")
 }
@@ -380,8 +388,8 @@ func TestLegacyTrimmedPasswordVault(t *testing.T) {
 	}
 }
 
-// S-10: the CWD vault of older versions is still found, with a warning; a
-// new default lives in the user config directory.
+// S-10: the vault lives in the user config directory; a ./vault.vssh from an
+// older version is never used implicitly, only pointed out.
 func TestVaultPathResolution(t *testing.T) {
 	cfg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfg)
@@ -399,8 +407,19 @@ func TestVaultPathResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, _ = app.ResolveVaultPath("", get, &errb)
-	if filepath.Base(p) != "vault.vssh" || !strings.HasPrefix(p, cwd) && !strings.Contains(p, filepath.Base(cwd)) || !strings.Contains(errb.String(), "warning") {
+	if !strings.HasPrefix(p, cfg) || !strings.Contains(errb.String(), "mv ") {
 		t.Fatalf("legacy = %q %q", p, errb.String())
+	}
+	// Once the default vault exists, a stray ./vault.vssh is not mentioned.
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	errb.Reset()
+	if p2, _ := app.ResolveVaultPath("", get, &errb); p2 != p || errb.Len() != 0 {
+		t.Fatalf("with default = %q %q", p2, errb.String())
 	}
 	p, _ = app.ResolveVaultPath("/explicit", func(string) string { return "/env" }, &errb)
 	if p != "/explicit" {
@@ -465,5 +484,59 @@ func TestListKeyOlderThanAndCompletion(t *testing.T) {
 	}
 	if code := h.run("completion", "bash"); code != 0 || !strings.Contains(h.out.String(), "complete -o default") {
 		t.Fatal("completion")
+	}
+}
+
+// Completion scripts exist for bash, zsh and fish and are valid shell syntax
+// (checked with each shell when it is installed).
+func TestCompletionScripts(t *testing.T) {
+	h := newHarness(t)
+	want := map[string]string{"bash": "complete -o default -F _sshman_complete sshman", "zsh": "#compdef sshman", "fish": "complete -c sshman"}
+	for shell, marker := range want {
+		if code := h.run("completion", shell); code != 0 || !strings.Contains(h.out.String(), marker) {
+			t.Fatalf("completion %s: code %d, %q", shell, code, h.out.String())
+		}
+		path, err := exec.LookPath(shell)
+		if err != nil {
+			continue
+		}
+		flag := "-n"
+		if shell == "fish" {
+			flag = "--no-execute"
+		}
+		cmd := exec.Command(path, flag)
+		cmd.Stdin = strings.NewReader(h.out.String())
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s rejects its completion script: %v\n%s", shell, err, out)
+		}
+	}
+	if code := h.run("completion", "tcsh"); code != app.ExitUsage {
+		t.Fatalf("unknown shell: code %d", code)
+	}
+	if code := h.run("completion"); code != app.ExitUsage {
+		t.Fatalf("missing shell: code %d", code)
+	}
+}
+
+func TestManPage(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run("man"); code != 0 {
+		t.Fatalf("man: code %d, %s", code, h.errb.String())
+	}
+	page := h.out.String()
+	for _, s := range []string{".TH sshman 1", "SSHMAN_VAULT", "connect", "sendkey"} {
+		if !strings.Contains(page, s) {
+			t.Errorf("man page lacks %q", s)
+		}
+	}
+}
+
+func TestUnknownCommand(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run("bogus"); code != app.ExitUsage || !strings.Contains(h.errb.String(), `unknown command "bogus"`) {
+		t.Fatalf("code %d, stderr %q", code, h.errb.String())
+	}
+	if code := h.run(); code != 0 || !strings.Contains(h.out.String(), "COMMANDS") {
+		t.Fatalf("no arguments: code %d, %q", code, h.out.String())
 	}
 }

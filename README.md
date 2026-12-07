@@ -18,20 +18,69 @@
 
 ## Installation
 
-Requires **Go 1.26+** to build (the pinned toolchain is fetched automatically) and the OpenSSH client (`ssh`) in `PATH` for `connect` and `sendkey`.
+### Arch Linux
+
+Three packages are maintained in [`packaging/arch/`](packaging/arch/). Each installs the binary, bash/zsh/fish completion, the man page and the docs:
+
+| Package | Builds |
+|---|---|
+| `sshman` | the latest release, from source (PIE, Arch's hardening flags; runs the tests) |
+| `sshman-bin` | the latest release's prebuilt, checksummed binary |
+| `sshman-git` | the latest commit of `main` |
+
+Once they are on the AUR, install with an AUR helper (`yay -S sshman`) or by hand:
+
+```bash
+git clone https://aur.archlinux.org/sshman.git && cd sshman && makepkg -si
+```
+
+Until then, build from this repository:
 
 ```bash
 git clone https://github.com/sshman-org/sshman.git
-cd sshman
-go build -trimpath -o sshman .
+cd sshman/packaging/arch/sshman      # or sshman-git
+makepkg -si
 ```
 
-Releases are made on demand: Actions → Release → Run workflow, enter a new version (e.g. `v1.2.3`). The workflow tests and builds the selected branch, creates the tag and opens a draft release. Each release ships a `SHA256SUMS` file and a GitHub build-provenance attestation:
+`pacman -R sshman` removes it. Maintainers: see [packaging/arch/README.md](packaging/arch/README.md).
+
+### Prebuilt binaries
+
+Every [release](https://github.com/sshman-org/sshman/releases) has static binaries for Linux, macOS, Windows and FreeBSD, a `SHA256SUMS` file and a GitHub build-provenance attestation:
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
 gh attestation verify sshman_v*_linux_amd64 --repo sshman-org/sshman
+install -Dm755 sshman_v*_linux_amd64 ~/.local/bin/sshman
 ```
+
+### From source
+
+Requires **Go 1.26+** (the pinned toolchain is fetched automatically) and the OpenSSH client (`ssh`) in `PATH` for `connect` and `sendkey`.
+
+```bash
+go install github.com/sshman-org/sshman@latest
+# or
+git clone https://github.com/sshman-org/sshman.git && cd sshman
+go build -trimpath -o sshman .
+```
+
+### Shell completion and man page
+
+Packages install these. Otherwise:
+
+```bash
+sshman completion bash > ~/.local/share/bash-completion/completions/sshman
+sshman completion zsh  > "${fpath[1]}/_sshman"        # any directory in $fpath
+sshman completion fish > ~/.config/fish/completions/sshman.fish
+sshman man > ~/.local/share/man/man1/sshman.1
+```
+
+Completion covers commands and flags; it never lists entry names, since that would need the vault password.
+
+### Releases
+
+Releases are made on demand from **this repository (`sshman-org/sshman`)**, never from a fork: Actions → Release → Run workflow, enter a new version (e.g. `v1.2.3`). The workflow tests and builds the selected branch, creates the tag and opens a draft release with binaries, `SHA256SUMS`, provenance attestations and the AUR files for that version. A maintainer reviews and publishes the draft.
 
 ### Platform support
 
@@ -74,18 +123,53 @@ cat id_ed25519 | sshman add --name db2 --user admin --host 10.0.0.6 --key -   # 
 | `search -q TEXT` | Search name, user, host and tags (`--json`) |
 | `show --name N` | Details, fingerprint and public key; never the private key (`--json`) |
 | `pubkey --name N` | Print the public key in `authorized_keys` format |
-| `copy --name N` | Copy `ssh user@host [-p port]` to the clipboard |
-| `update --name N` | Change `--user --host --port --key --pubkey --tag --notes --favorite` |
+| `copy --name N` | Copy `ssh [-L …] user@host [-p port]` to the clipboard |
+| `update --name N` | Change `--user --host --port --key --pubkey --tag --notes --favorite --forward`, or `--clear-forwards` |
 | `rename --name N --to M` | Rename an entry |
 | `delete --name N` | Delete an entry (asks; `--yes` to skip) |
-| `connect --name N [-- CMD…]` | SSH session (or remote command) with the vault key |
+| `connect --name N [-L SPEC]… [--tunnel] [-- CMD…]` | SSH session (or remote command, or tunnel only) with the vault key |
 | `sendkey --name N [--via M]` | Append the public key to the remote `authorized_keys`, unless already present |
 | `passwd` | Change the vault password; re-encrypts with current parameters |
 | `restore` | Replace a damaged vault with its automatic backup |
 | `doctor` | Check vault location, permissions, format and ssh, without the password |
-| `completion bash\|zsh` | Print a shell completion script |
+| `completion bash\|zsh\|fish` | Print a shell completion script |
+| `man` | Print the manual page (roff) |
 
 Every command accepts `--vault PATH`; `sshman --vault PATH <command>` also works.
+
+### Tunnels (port forwarding)
+
+Reach a web UI that a headless server only serves on its own `127.0.0.1`, the equivalent of `ssh -L 3000:localhost:3000 spike@192.168.1.152`:
+
+```bash
+sshman connect --name htpc -L 3000:localhost:3000     # shell + tunnel; open http://127.0.0.1:3000
+sshman connect --name htpc -L 3000:localhost:3000 -L 8096:localhost:8096 --tunnel   # tunnels only, Ctrl-C closes
+```
+
+`-L` takes ssh's syntax, `[BIND:]PORT:HOST:HOSTPORT`; `HOST` is resolved on the server, so `localhost` means the server itself. IPv6 addresses go in brackets: `-L 8080:[::1]:80`.
+
+Save forwards you always want, and they apply on every `connect`:
+
+```bash
+sshman update --name htpc --forward 3000:localhost:3000 --forward 8096:localhost:8096
+sshman connect --name htpc --tunnel          # saved forwards only, no shell
+sshman connect --name htpc --no-forward      # a plain session, without the saved forwards
+sshman update --name htpc --clear-forwards
+```
+
+`--forward` replaces the saved list; `add` and `genkey` accept it too.
+
+**Safety.** Tunnels use the same session agent as any `connect`: the key is never written to disk.
+
+* **Loopback only by default.** Forwards listen on `127.0.0.1`. The address is passed to ssh explicitly, together with `GatewayPorts=no`, so a `GatewayPorts yes` in `~/.ssh/config` can't expose the port to your network.
+* **Other addresses are opt-in.** Listening on another address (e.g. `0.0.0.0`, reachable from your LAN) needs `--allow-remote-bind` on that `connect`, and prints a warning. Saved forwards are always loopback-only.
+* **Busy ports are caught first.** A busy local port is reported before sshman connects (exit code 2). ssh also runs with `ExitOnForwardFailure=yes`, so it never opens a session without a forward you asked for.
+* **Not supported:** remote (`-R`) and dynamic (`-D`) forwards, and unix socket forwards.
+
+Keep in mind that a tunnel, like `ssh -L`:
+
+* **Opens the service to every local process.** Any program or local user on your machine can connect to `127.0.0.1:PORT` while the tunnel is open, and reaches the remote service as if it ran on the server. A web page in your browser can also send requests to it, so keep the remote web UI's own login enabled.
+* **Keeps the session agent available for as long as it runs.** As with any open `connect` session, processes running as your user can ask the agent to sign with the key (they can't extract it). A long-lived `--tunnel` lengthens that window, so close tunnels you no longer use.
 
 ### Host keys
 
@@ -107,17 +191,19 @@ sshman delete --name web --yes
 * Prompts and messages go to the terminal or stderr; **stdout carries only data**.
 * Passwords are read only from the terminal, never from arguments, environment variables or pipes.
 * `--json` gives machine-readable output with no private key material.
-* Exit codes: `0` ok, `1` error, `2` invalid usage or input, `3` wrong password or corrupted vault, `4` not found, `5` unsafe vault file or directory, `6` already exists. `connect` returns ssh's own exit status.
+* Exit codes: `0` ok, `1` error, `2` invalid usage or input (including an unknown command), `3` wrong password or corrupted vault, `4` not found, `5` unsafe vault file or directory, `6` already exists. `connect` returns ssh's own exit status.
 
 ---
 
 ## Vault file
 
-**Location.** The vault lives at `--vault`, else `$SSHMAN_VAULT`, else the per-user config directory:
+**Location.** The vault lives at `--vault`, else `$SSHMAN_VAULT`, else the per-user config directory. It never depends on the directory you run sshman from:
 
-* Linux: `~/.config/sshman/vault.vssh`
+* Linux: `$XDG_CONFIG_HOME/sshman/vault.vssh`, i.e. `~/.config/sshman/vault.vssh` by default
 * macOS: `~/Library/Application Support/sshman/vault.vssh`
 * Windows: `%AppData%\sshman\vault.vssh`
+
+To keep the vault somewhere else permanently, set the variable in your shell profile, e.g. `export SSHMAN_VAULT="$HOME/secure/sshman.vssh"` in `~/.bashrc`.
 
 **Files kept next to the vault:** `vault.vssh.lock` (an advisory lock) and `vault.vssh.bak` (the previous version, encrypted).
 
@@ -152,6 +238,7 @@ The whole header is authenticated as GCM additional data. Vaults written by olde
 * only the public key is written to that directory, and the directory is removed when ssh exits;
 * the agent answers only "list" and "sign": keys can't be added, removed or locked through it;
 * agent forwarding is off even if `~/.ssh/config` says `ForwardAgent yes`;
+* port forwards listen on loopback unless you pass `--allow-remote-bind`, whatever `~/.ssh/config` says; the agent stays available for as long as the session or tunnel runs (see [Tunnels](#tunnels-port-forwarding));
 * your own `SSH_AUTH_SOCK` agent is left untouched.
 
 **sshman does not protect against** malware running as your user or as root: it could read memory, keylog the password or use the agent while a session is open. On Linux, sshman marks itself non-dumpable (blocking same-user ptrace) and disables core dumps on all Unix systems, but Go cannot guarantee that every copy of a secret is erased from memory. Backups or sync tools may keep older copies of the vault, possibly encrypted under an old password.
@@ -162,11 +249,12 @@ See [SECURITY.md](SECURITY.md) and the remediation reports in [`docs/remediation
 
 ## Upgrading from earlier versions
 
-* **Vault location:** the default moved from `./vault.vssh` to the config directory. An existing `./vault.vssh` is still used, with a warning, when no vault exists in the new location. Move it there or pass `--vault`.
+* **Vault location:** the default moved from `./vault.vssh` to the config directory. A `./vault.vssh` in the current directory is no longer used: sshman prints the `mv` command that moves it to the new location. Alternatively, select it with `--vault` or `$SSHMAN_VAULT`.
 * **Passwords:** new and changed passwords need at least 12 characters, and whitespace is kept as typed. Existing vaults keep opening, including ones created with leading or trailing spaces (old versions trimmed them). Run `sshman passwd` to set a stronger password and upgrade the vault format.
 * **`--key`** no longer accepts raw key text; use a file or `-`.
 * **`connect`** no longer auto-accepts unknown host keys (use `--accept-new-host-key`) and no longer forwards the agent.
 * **RSA:** `genkey --type rsa` creates 3072 (default) or 4096-bit keys. Existing 2048-bit keys can still be imported.
+* **Saved forwards** (`update --forward`) are a new, optional field in the vault; vaults without it load unchanged. An **older** sshman can still open a vault that has saved forwards, but it drops them the next time it saves the vault. Upgrade every machine that shares the vault before saving forwards.
 * **Behaviour:** `delete` asks for confirmation; `list` is sorted; messages go to stderr; duplicate names are rejected.
 * **Generated keys** are now in OpenSSH format; existing entries are unaffected.
 
@@ -205,7 +293,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/ARCHITECTURE.md](docs/ARCHITECT
 
 ## Roadmap
 
-Implemented: tags and favorites, rotation helpers, JSON output, `passwd`, `restore`, `doctor`, shell completion.
+Implemented: tags and favorites, rotation helpers, JSON output, `passwd`, `restore`, `doctor`, shell completion, local port forwarding (tunnels).
 Next: import hosts from `~/.ssh/config`, per-entry host-key pinning, encrypted export.
 Evaluated and deferred: TUI, GUI, FIDO2 keys, OS keychain. See [docs/remediation/phase-4-development.md](docs/remediation/phase-4-development.md).
 
