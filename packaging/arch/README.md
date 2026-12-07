@@ -13,7 +13,7 @@ All three point at the upstream repository, `sshman-org/sshman`, never at a fork
 
 ```bash
 packaging/arch/render.sh srcinfo packaging/arch/sshman packaging/arch/sshman-git   # after editing a PKGBUILD
-packaging/arch/render.sh release v1.5.0 <commit> SHA256SUMS out/                  # what the release workflow runs
+packaging/arch/render.sh release v1.5.0 <commit> SHA256SUMS out/                  # after a release (step 3 below)
 ```
 
 CI fails if a committed `.SRCINFO` is out of date.
@@ -30,21 +30,22 @@ Requires `base-devel`, `git` and `go` 1.26 or newer from the Arch repositories. 
 
 ## Release a new version
 
-1. In `sshman-org/sshman`, run Actions → Release with the new version. The draft release gets `aur_<version>.tar.gz`, with `sshman/` and `sshman-bin/` rendered for that version (commit pin and binary checksums filled in).
+1. In `sshman-org/sshman`, run Actions → Release with the new version. The release workflow does not build the AUR packages.
 2. Review and **publish** the draft. `sshman-bin` downloads the release assets, which only works once the release is published.
-3. Push each package to the AUR (one-time setup: an AUR account with your SSH key):
+3. Render the AUR packages for that version from a checkout of this repository, then push each one (one-time setup: an AUR account with your SSH key):
 
    ```bash
-   gh release download v1.5.0 --repo sshman-org/sshman --pattern 'aur_*.tar.gz'
-   tar xzf aur_v1.5.0.tar.gz
+   git fetch --tags origin
+   gh release download v1.5.0 --repo sshman-org/sshman --pattern SHA256SUMS --dir /tmp/sums
+   packaging/arch/render.sh release v1.5.0 "$(git rev-list -n1 v1.5.0)" /tmp/sums/SHA256SUMS aur sshman-org/sshman
    for p in sshman sshman-bin; do
      git clone "ssh://aur@aur.archlinux.org/$p.git" "aur-$p"
-     cp "$p/PKGBUILD" "$p/.SRCINFO" "aur-$p/"
+     cp "aur/$p/PKGBUILD" "aur/$p/.SRCINFO" "aur-$p/"
      (cd "aur-$p" && makepkg -f && git add PKGBUILD .SRCINFO && git commit -m "Update to v1.5.0" && git push)
    done
    ```
 
    `makepkg -f` builds the package once as a final check before pushing.
-4. Copy the rendered `sshman/PKGBUILD` and `.SRCINFO` back into this directory, so the repository matches the AUR.
+4. Copy the rendered `aur/sshman/PKGBUILD` and `.SRCINFO` back into this directory, so the repository matches the AUR.
 
 `sshman-git` only needs pushing to the AUR when its PKGBUILD changes; its version is computed at build time.

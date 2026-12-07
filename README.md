@@ -82,7 +82,7 @@ Completion covers commands and flags; it never lists entry names, since that wou
 
 ### Releases
 
-Releases are made on demand from **this repository (`sshman-org/sshman`)**, never from a fork: Actions → Release → Run workflow, enter a new version (e.g. `v1.2.3`). The workflow tests and builds the selected branch, creates the tag and opens a draft release with binaries, `SHA256SUMS`, provenance attestations and the AUR files for that version. A maintainer reviews and publishes the draft.
+Releases are made on demand from **this repository (`sshman-org/sshman`)**, never from a fork: Actions → Release → Run workflow, enter a new version (e.g. `v1.2.3`). The workflow tests and builds the selected branch, creates the tag and opens a draft release with binaries, `SHA256SUMS`, and provenance attestations. A maintainer reviews and publishes the draft.
 
 ### Platform support
 
