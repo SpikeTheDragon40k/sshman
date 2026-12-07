@@ -523,3 +523,13 @@ func TestManPage(t *testing.T) {
 		}
 	}
 }
+
+func TestUnknownCommand(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run("bogus"); code != app.ExitUsage || !strings.Contains(h.errb.String(), `unknown command "bogus"`) {
+		t.Fatalf("code %d, stderr %q", code, h.errb.String())
+	}
+	if code := h.run(); code != 0 || !strings.Contains(h.out.String(), "COMMANDS") {
+		t.Fatalf("no arguments: code %d, %q", code, h.out.String())
+	}
+}

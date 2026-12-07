@@ -68,6 +68,14 @@ func NewApp(env *Env, version string) *cli.App {
 		Flags:                []cli.Flag{vaultFlag()},
 		Commands:             Commands(env),
 		ExitErrHandler:       func(*cli.Context, error) {}, // main reports errors
+		// Without an Action, urfave/cli treats an unknown command as a help
+		// topic and exits 0; scripts need a usage error instead.
+		Action: func(c *cli.Context) error {
+			if c.NArg() > 0 {
+				return &app.UsageError{Err: fmt.Errorf("unknown command %q; run 'sshman help'", c.Args().First())}
+			}
+			return cli.ShowAppHelp(c)
+		},
 		CommandNotFound: func(c *cli.Context, name string) {
 			fmt.Fprintf(env.Stderr, "sshman: unknown command %q; run 'sshman help'\n", name)
 		},
