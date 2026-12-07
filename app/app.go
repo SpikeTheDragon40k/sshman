@@ -170,24 +170,40 @@ func (a *App) warnWeak(pw []byte) {
 	}
 }
 
-// read decrypts the vault for a read-only command.
-func (a *App) read() ([]model.Entry, error) {
+// unlock asks for the password once and returns the form that opens the
+// vault (the legacy trimmed one if needed) with the vault's entries. The
+// caller must zero the password.
+func (a *App) unlock() ([]byte, []model.Entry, vault.Info, error) {
 	pw, err := a.password("Vault password: ")
 	if err != nil {
-		return nil, err
+		return nil, nil, vault.Info{}, err
 	}
-	defer zero(pw)
 	entries, info, err := vault.LoadInfo(a.VaultPath, pw)
 	if errors.Is(err, vault.ErrAuth) {
 		if alt := legacyTrimmed(pw); alt != nil {
-			defer zero(alt)
-			entries, info, err = vault.LoadInfo(a.VaultPath, alt)
+			if entries, info, err = vault.LoadInfo(a.VaultPath, alt); err == nil {
+				zero(pw)
+				pw = alt
+			} else {
+				zero(alt)
+			}
 		}
 	}
 	if err != nil {
-		return nil, a.explainLoad(err)
+		zero(pw)
+		return nil, nil, vault.Info{}, a.explainLoad(err)
 	}
 	a.warnWeak(pw)
+	return pw, entries, info, nil
+}
+
+// read decrypts the vault for a read-only command.
+func (a *App) read() ([]model.Entry, error) {
+	pw, entries, info, err := a.unlock()
+	if err != nil {
+		return nil, err
+	}
+	zero(pw)
 	if info.Outdated() {
 		a.notef("note: this vault uses format v%d; it is upgraded automatically on the next change", info.Version)
 	}
@@ -327,11 +343,21 @@ func (a *App) Restore(yes bool) error {
 		return err
 	}
 	defer zero(pw)
-	n, err := vault.Restore(a.VaultPath, pw)
+	n, kept, err := vault.Restore(a.VaultPath, pw)
+	if errors.Is(err, vault.ErrAuth) {
+		if alt := legacyTrimmed(pw); alt != nil {
+			defer zero(alt)
+			n, kept, err = vault.Restore(a.VaultPath, alt)
+		}
+	}
 	if err != nil {
 		return err
 	}
-	a.notef("Restored %d entries from %s (the replaced file was kept as %s.corrupt)", n, bak, a.VaultPath)
+	if kept != "" {
+		a.notef("Restored %d entries from %s (the replaced file was kept as %s)", n, bak, kept)
+	} else {
+		a.notef("Restored %d entries from %s", n, bak)
+	}
 	return nil
 }
 
@@ -486,20 +512,9 @@ func (a *App) GenKey(in EntryInput, keyType string, bits int) error {
 		return err
 	}
 	e.Forwards = fwds
-	var gen func() (*keygen.KeyPair, error)
-	switch keyType {
-	case "ed25519", "":
-		gen = func() (*keygen.KeyPair, error) { return keygen.GenerateEd25519("sshman:" + e.Name) }
-	case "rsa":
-		if bits == 0 {
-			bits = keygen.DefaultRSABits
-		}
-		if !slices.Contains(keygen.AllowedRSABits, bits) {
-			return usage(fmt.Errorf("unsupported RSA key size %d: use 3072 or 4096", bits))
-		}
-		gen = func() (*keygen.KeyPair, error) { return keygen.GenerateRSA(bits, "sshman:"+e.Name) }
-	default:
-		return usage(fmt.Errorf("unsupported key type %q: use ed25519 (recommended) or rsa", keyType))
+	gen, err := keyGenerator(keyType, bits, "sshman:"+e.Name)
+	if err != nil {
+		return err
 	}
 	var kp *keygen.KeyPair
 	err = a.update(func(entries []model.Entry) ([]model.Entry, error) {
@@ -521,6 +536,23 @@ func (a *App) GenKey(in EntryInput, keyType string, bits int) error {
 	a.notef("Key pair generated for %q (%s). Install it with: sshman sendkey --name %s", e.Name, kp.Fingerprint, e.Name)
 	fmt.Fprint(a.Stdout, kp.PublicKey)
 	return nil
+}
+
+// keyGenerator validates the key type and size for genkey and rotate.
+func keyGenerator(keyType string, bits int, comment string) (func() (*keygen.KeyPair, error), error) {
+	switch keyType {
+	case "ed25519", "":
+		return func() (*keygen.KeyPair, error) { return keygen.GenerateEd25519(comment) }, nil
+	case "rsa":
+		if bits == 0 {
+			bits = keygen.DefaultRSABits
+		}
+		if !slices.Contains(keygen.AllowedRSABits, bits) {
+			return nil, usage(fmt.Errorf("unsupported RSA key size %d: use 3072 or 4096", bits))
+		}
+		return func() (*keygen.KeyPair, error) { return keygen.GenerateRSA(bits, comment) }, nil
+	}
+	return nil, usage(fmt.Errorf("unsupported key type %q: use ed25519 (recommended) or rsa", keyType))
 }
 
 // UpdateInput holds optional changes; nil means unchanged.
@@ -557,10 +589,15 @@ func (a *App) Update(name string, in UpdateInput) error {
 			return err
 		}
 	}
+	unpinned := false
 	err := a.update(func(entries []model.Entry) ([]model.Entry, error) {
 		e := model.FindByName(entries, name)
 		if e == nil {
 			return nil, fmt.Errorf("%w: %q", ErrEntryNotFound, name)
+		}
+		// A pin is only valid for the host and port it was recorded for.
+		if len(e.HostKeys) > 0 && (in.Host != nil && *in.Host != e.Host || in.Port != nil && *in.Port != e.Port) {
+			e.HostKeys, unpinned = nil, true
 		}
 		if in.User != nil {
 			e.User = *in.User
@@ -614,6 +651,9 @@ func (a *App) Update(name string, in UpdateInput) error {
 		return err
 	}
 	a.notef("Entry %q updated.", name)
+	if unpinned {
+		a.notef("The pinned host key was removed because the host or port changed; pin the new one with 'sshman pin %s'.", name)
+	}
 	return nil
 }
 
@@ -689,6 +729,8 @@ type EntryView struct {
 	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
 	KeyCreatedAt  *time.Time `json:"key_created_at,omitempty"`
 	Forwards      []string   `json:"forwards,omitempty"`
+	// HostKeys are the fingerprints of pinned host keys.
+	HostKeys []string `json:"host_keys,omitempty"`
 }
 
 func timePtr(t time.Time) *time.Time {
@@ -705,6 +747,7 @@ func View(e *model.Entry) EntryView {
 		Tags: e.Tags, Favorite: e.Favorite, Notes: e.Notes, Forwards: e.Forwards,
 		HasPrivateKey: e.Key != "",
 		CreatedAt:     timePtr(e.CreatedAt), UpdatedAt: timePtr(e.UpdatedAt), KeyCreatedAt: timePtr(e.KeyCreatedAt),
+		HostKeys: sshutil.HostKeyFingerprints(e.HostKeys),
 	}
 	if line, err := sshutil.EntryPublicKey(e.Key, e.PubKey); err == nil {
 		if canon, pub, err := sshutil.CanonicalAuthorizedKey(line); err == nil {
@@ -848,6 +891,9 @@ func (a *App) Show(name string, asJSON bool) error {
 		age := a.now().Sub(*v.KeyCreatedAt)
 		fmt.Fprintf(w, "Key created:  %s (%d days ago)\n", v.KeyCreatedAt.Format(time.DateOnly), int(age.Hours()/24))
 	}
+	for _, fp := range v.HostKeys {
+		fmt.Fprintf(w, "Host key:     pinned %s\n", fp)
+	}
 	if v.PublicKey != "" {
 		fmt.Fprintf(w, "Public key:   %s\n", v.PublicKey)
 	}
@@ -968,7 +1014,11 @@ func (a *App) Connect(name string, in ConnectInput) error {
 	}
 	o := a.sshOptions(in.AcceptNewHostKey, in.RemoteCommand)
 	o.LocalForwards, o.TunnelOnly = fwds, in.Tunnel
-	return sshutil.Connect(e, o)
+	err = sshutil.Connect(e, o)
+	if len(e.HostKeys) > 0 && sshutil.ExitCode(err) == 255 {
+		a.notef("note: %q has a pinned host key (see 'sshman show %s'). If ssh reported a changed host key and the change is expected, check the new fingerprint and run 'sshman pin %s' again.", name, name, name)
+	}
+	return err
 }
 
 func describeForward(spec string) string {
@@ -995,4 +1045,119 @@ func (a *App) SendKey(name, via string, acceptNew bool) error {
 	}
 	a.notef("Installing the public key of %q on %s ...", e.Name, e.AddrPort())
 	return sshutil.SendPublicKey(e, viaEntry, a.sshOptions(acceptNew, nil))
+}
+
+// Rotate replaces an entry's key on its host and in the vault:
+//
+//  1. generate a new key and install it, logging in with the current key;
+//  2. save the new key in the vault (only if the entry was not changed
+//     meanwhile);
+//  3. log in with the new key, which proves it works, and remove the old key
+//     from authorized_keys.
+//
+// The old key is never removed before the new one is saved and has logged
+// in, so a failure at any step leaves a working way in.
+func (a *App) Rotate(name, keyType string, bits int, acceptNew bool) error {
+	gen, err := keyGenerator(keyType, bits, "sshman:"+name)
+	if err != nil {
+		return err
+	}
+	pw, entries, _, err := a.unlock()
+	if err != nil {
+		return err
+	}
+	defer zero(pw)
+	cur := model.FindByName(entries, name)
+	if cur == nil {
+		return fmt.Errorf("%w: %q", ErrEntryNotFound, name)
+	}
+	if cur.Key == "" {
+		return usage(fmt.Errorf("entry %q has no private key; rotate logs in with the current key (use genkey and sendkey instead)", name))
+	}
+	if err := sshutil.ValidateEntry(cur); err != nil {
+		return usage(err)
+	}
+	oldLine, err := sshutil.EntryPublicKey(cur.Key, cur.PubKey)
+	if err != nil {
+		return fmt.Errorf("entry %q: %w", name, err)
+	}
+	old := *cur
+	kp, err := gen()
+	if err != nil {
+		return err
+	}
+	next := old
+	next.Key, next.PubKey = kp.PrivatePEM, strings.TrimSpace(kp.PublicKey)
+	opts := a.sshOptions(acceptNew, nil)
+
+	a.notef("Installing the new key (%s) on %s with the current key ...", kp.Fingerprint, old.AddrPort())
+	if err := sshutil.SendPublicKey(&next, &old, opts); err != nil {
+		// %v, not %w: report which step failed instead of passing ssh's exit
+		// status through silently.
+		return fmt.Errorf("installing the new key failed; nothing was changed: %v", err)
+	}
+
+	err = vault.Update(a.VaultPath, pw, func(entries []model.Entry) ([]model.Entry, error) {
+		e := model.FindByName(entries, name)
+		if e == nil || e.Key != old.Key {
+			return nil, fmt.Errorf("%w: entry %q changed while rotating", ErrEntryExists, name)
+		}
+		now := a.now()
+		e.Key, e.PubKey, e.KeyCreatedAt, e.UpdatedAt = next.Key, next.PubKey, now, now
+		return entries, nil
+	})
+	if err != nil {
+		return fmt.Errorf("the new key was installed on the server but could not be saved, so the old key stays in use (the new public key %s can be removed from authorized_keys): %w", kp.Fingerprint, a.explainLoad(err))
+	}
+
+	a.notef("New key saved. Logging in with it to remove the old key ...")
+	if err := sshutil.RemovePublicKey(&next, oldLine, opts); err != nil {
+		return fmt.Errorf("the new key is saved in the vault, but removing the old key failed, so it still works on the server; remove this line from authorized_keys by hand:\n  %s\n(%v)", oldLine, err)
+	}
+	a.notef("Rotated %q to %s; the old key was removed from %s.", name, kp.Fingerprint, old.AddrPort())
+	return nil
+}
+
+// Pin records the host key of an entry's server in the vault, so that ssh
+// trusts only that key for the entry, whatever known_hosts says. It logs in
+// with the entry's key; ssh shows the fingerprint for the user to confirm.
+// With clear, the pin is removed instead.
+func (a *App) Pin(name string, acceptNew, clear bool) error {
+	pw, entries, _, err := a.unlock()
+	if err != nil {
+		return err
+	}
+	defer zero(pw)
+	cur := model.FindByName(entries, name)
+	if cur == nil {
+		return fmt.Errorf("%w: %q", ErrEntryNotFound, name)
+	}
+	var lines []string
+	if !clear {
+		a.notef("Connecting to %s with an empty known_hosts: check the fingerprint ssh shows before accepting it.", cur.AddrPort())
+		if lines, err = sshutil.PinHostKey(cur, a.sshOptions(acceptNew, nil)); err != nil {
+			// %v: say what failed instead of passing ssh's status through silently.
+			return fmt.Errorf("pinning the host key of %q failed; nothing was changed: %v", name, err)
+		}
+	}
+	old := *cur
+	err = vault.Update(a.VaultPath, pw, func(entries []model.Entry) ([]model.Entry, error) {
+		e := model.FindByName(entries, name)
+		if e == nil || e.Host != old.Host || e.Port != old.Port {
+			return nil, fmt.Errorf("%w: entry %q changed while pinning", ErrEntryExists, name)
+		}
+		e.HostKeys, e.UpdatedAt = lines, a.now()
+		return entries, nil
+	})
+	if err != nil {
+		return a.explainLoad(err)
+	}
+	if clear {
+		a.notef("Host key pin removed from %q; ssh uses your known_hosts again.", name)
+		return nil
+	}
+	for _, fp := range sshutil.HostKeyFingerprints(lines) {
+		a.notef("Pinned %s for %q.", fp, name)
+	}
+	return nil
 }

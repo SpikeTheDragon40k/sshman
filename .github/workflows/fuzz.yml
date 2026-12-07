@@ -19,8 +19,8 @@ jobs:
           - sshutil FuzzCanonicalAuthorizedKey
           - sshutil FuzzParsePrivateKey
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: fuzz ${{ matrix.target }}
@@ -31,7 +31,7 @@ jobs:
           TARGET: ${{ matrix.target }}
       - name: keep crashers
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-crashers
           path: "**/testdata/fuzz/**"

@@ -291,6 +291,45 @@ func TestIntegrationHostKeyPolicy(t *testing.T) {
 	}
 }
 
+// F-09: pin records the server's key; afterwards the pin alone decides, so a
+// different key is refused even with accept-new and no known_hosts at all.
+func TestIntegrationPinnedHostKey(t *testing.T) {
+	l := newLab(t, "")
+	e := l.entry(t, "a", true)
+	// Unlike l.wrapper, set no known_hosts files: sshman's must be the only ones.
+	wrapper := filepath.Join(l.dir, "ssh-pin-wrapper")
+	writeFile(t, wrapper, fmt.Sprintf("#!/bin/sh\nexec ssh -F %s -o BatchMode=yes \"$@\"\n", l.sshConfig))
+	_ = os.Chmod(wrapper, 0o755)
+	var out, errb bytes.Buffer
+	opts := Options{SSHPath: wrapper, Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb}
+
+	o := opts
+	o.AcceptNewHostKey = true
+	lines, err := PinHostKey(e, o)
+	if err != nil {
+		t.Fatalf("pin: %v %s", err, errb.String())
+	}
+	if got, want := HostKeyFingerprints(lines), fingerprintFile(t, l.hostKey+".pub"); len(got) != 1 || !strings.HasSuffix(got[0], want) {
+		t.Fatalf("pinned %v, want %s", got, want)
+	}
+
+	e.HostKeys = lines
+	o = opts
+	o.RemoteCommand = []string{"echo", "PINNED_OK"}
+	if err := Connect(e, o); err != nil || !strings.Contains(out.String(), "PINNED_OK") {
+		t.Fatalf("connect with pin: %v %s", err, errb.String())
+	}
+
+	other := filepath.Join(l.dir, "otherhost")
+	run(t, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", other)
+	pub, _ := os.ReadFile(other + ".pub")
+	e.HostKeys = []string{fmt.Sprintf("[127.0.0.1]:%d %s", l.port, strings.TrimSpace(string(pub)))}
+	o.AcceptNewHostKey = true
+	if err := Connect(e, o); err == nil {
+		t.Fatal("server key differing from the pin was accepted")
+	}
+}
+
 // Q-04/S-13: sendkey installs a second key using an already authorised vault
 // key, exactly once, and the new key then works.
 func TestIntegrationSendKeyViaAndIdempotent(t *testing.T) {
@@ -307,6 +346,33 @@ func TestIntegrationSendKeyViaAndIdempotent(t *testing.T) {
 	b, _ := os.ReadFile(l.authKeys)
 	if n := strings.Count(string(b), "\n"); n != 2 {
 		t.Fatalf("authorized_keys has %d lines, want 2:\n%s", n, b)
+	}
+	if out, errs, err := l.connect(newE, Options{}, "echo", "NEW_OK"); err != nil || !strings.Contains(out, "NEW_OK") {
+		t.Fatalf("new key: %v %s", err, errs)
+	}
+}
+
+// Rotation: install the new key with the old one, then remove the old key by
+// logging in with the new one. Afterwards only the new key logs in.
+func TestIntegrationRotateRemovesOldKey(t *testing.T) {
+	l := newLab(t, "")
+	l.trustHostKey()
+	old := l.entry(t, "old", true)
+	newE := l.entry(t, "new", false)
+	newE.Name = "old"
+	opts := Options{SSHPath: l.wrapper, Stdin: strings.NewReader(""), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}
+	if err := SendPublicKey(newE, old, opts); err != nil {
+		t.Fatalf("install: %v %s", err, opts.Stderr)
+	}
+	oldLine, err := EntryPublicKey(old.Key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RemovePublicKey(newE, oldLine, opts); err != nil {
+		t.Fatalf("remove: %v %s", err, opts.Stderr)
+	}
+	if _, _, err := l.connect(old, Options{}, "true"); err == nil {
+		t.Fatal("old key still logs in")
 	}
 	if out, errs, err := l.connect(newE, Options{}, "echo", "NEW_OK"); err != nil || !strings.Contains(out, "NEW_OK") {
 		t.Fatalf("new key: %v %s", err, errs)

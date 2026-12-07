@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -206,7 +205,12 @@ func Connect(e *model.Entry, opts Options) error {
 		return err
 	}
 	defer s.close()
-	interrupted, err := runSSH(opts.sshPath(), append(slices.Clone(opts.testArgs), connectArgs(e, s.sock, s.pubFile, &opts)...), &opts)
+	args, done, err := sshArgs(e, &opts, connectArgs(e, s.sock, s.pubFile, &opts))
+	if err != nil {
+		return err
+	}
+	defer done()
+	interrupted, err := runSSH(opts.sshPath(), args, &opts)
 	if err != nil && opts.TunnelOnly && interrupted && ExitCode(err) >= 0 {
 		return nil // Ctrl-C is how a tunnel is closed
 	}

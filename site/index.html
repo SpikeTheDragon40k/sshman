@@ -8,7 +8,7 @@
 <link rel="icon" type="image/png" href="logo.png">
 <meta property="og:title" content="sshman">
 <meta property="og:description" content="Your SSH keys, in one encrypted vault. Never on disk.">
-<meta property="og:image" content="https://spikethedragon40k.github.io/sshman/logo.png">
+<meta property="og:image" content="https://sshman-org.github.io/sshman/logo.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;800&display=swap" rel="stylesheet">
 <style>
@@ -125,7 +125,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between}
     <div class="card"><h3>Keys never touch disk</h3><p><code>connect</code> loads the key into a per-session, read-only agent used only by your <code>ssh</code> child. Forwarding is always off.</p></div>
     <div class="card"><h3>Safe writes</h3><p>Locked, atomic, fsynced saves with an automatic encrypted backup and one-command <code>restore</code>.</p></div>
     <div class="card"><h3>Generate or import</h3><p>ed25519 by default, RSA 3072/4096 on request. Import existing keys — passphrase-protected ones included.</p></div>
-    <div class="card"><h3>sendkey &amp; rotation</h3><p>Install a public key on password-only servers, or rotate keys with <code>--via</code> using the old one.</p></div>
+    <div class="card"><h3>sendkey &amp; rotation</h3><p>Install a public key on password-only servers, or rotate a key in one step with <code>rotate</code>: new key in, old key out.</p></div>
     <div class="card"><h3>Script friendly</h3><p>Tags, favorites, notes, search, <code>--json</code> output with no secrets, explicit exit codes, shell completion.</p></div>
   </div>
 </div></section>
@@ -161,7 +161,9 @@ gh attestation verify sshman_v*_linux_amd64 --repo sshman-org/sshman</pre></div>
     <tr><td><code>copy</code></td><td>Copy <code>ssh user@host -p port</code> to the clipboard</td></tr>
     <tr><td><code>update</code> / <code>rename</code> / <code>delete</code></td><td>Edit entries</td></tr>
     <tr><td><code>connect</code></td><td>SSH session (or remote command) with the vault key</td></tr>
-    <tr><td><code>sendkey</code></td><td>Append the public key to remote <code>authorized_keys</code> (<code>--via</code> for rotation)</td></tr>
+    <tr><td><code>sendkey</code></td><td>Append the public key to remote <code>authorized_keys</code> (<code>--via</code> to log in with another entry)</td></tr>
+    <tr><td><code>pin</code></td><td>Pin a server's host key in the vault; only that key is trusted for the entry</td></tr>
+    <tr><td><code>rotate</code></td><td>Replace a key on its host and in the vault, then remove the old one</td></tr>
     <tr><td><code>passwd</code> / <code>restore</code></td><td>Change password, recover from the automatic backup</td></tr>
     <tr><td><code>doctor</code></td><td>Check location, permissions, format and ssh — no password needed</td></tr>
     <tr><td><code>completion</code></td><td>bash / zsh completion script</td></tr>
@@ -201,7 +203,6 @@ gh attestation verify sshman_v*_linux_amd64 --repo sshman-org/sshman</pre></div>
 
 <footer><div class="wrap">
   <span>sshman · open source · <a href="https://github.com/sshman-org/sshman/blob/main/LICENSE">license</a> · <a href="https://github.com/sshman-org/sshman/blob/main/SECURITY.md">report a vulnerability</a></span>
-  <span><a href="https://spikethedragon40k.github.io/">← spikethedragon40k.github.io</a></span>
 </div></footer>
 
 <script>

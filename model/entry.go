@@ -32,6 +32,9 @@ type Entry struct {
 	// only). Added after format v2; omitted when empty, so entries without
 	// forwards are stored exactly as before.
 	Forwards []string `json:"forwards,omitempty"`
+	// HostKeys are known_hosts lines pinned for this entry. When set, ssh
+	// trusts only these keys for the host (see sshman pin).
+	HostKeys []string `json:"host_keys,omitempty"`
 }
 
 func (e *Entry) Addr() string {
